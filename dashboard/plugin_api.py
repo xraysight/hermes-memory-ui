@@ -65,7 +65,7 @@ async def _check_routed_profile(profile: Optional[str] = Query(None)):
 router = APIRouter(dependencies=[Depends(_check_routed_profile)])
 
 
-PLUGIN_VERSION = "0.7.1"
+PLUGIN_VERSION = "0.7.2"
 ENTRY_DELIMITER = "\n§\n"
 DEFAULT_MEMORY_LIMIT = 2200
 DEFAULT_USER_LIMIT = 1375
@@ -1069,6 +1069,11 @@ def _honcho_search_results(base: Dict[str, Any], search: Optional[str], limit: i
     return results[:limit]
 
 
+def _honcho_peer_id(name: str) -> str:
+    # Match Honcho's peer normalization, not its session-title slug.
+    return re.sub(r"[^a-zA-Z0-9_-]", "-", name)
+
+
 def _honcho_payload(
     config: Optional[Dict[str, Any]] = None,
     *,
@@ -1077,6 +1082,8 @@ def _honcho_payload(
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
     honcho_cfg = _honcho_config_payload(config)
+    user_peer_id = _honcho_peer_id(str(honcho_cfg["user_peer"] or "").strip() or "user")
+    ai_peer_id = _honcho_peer_id(str(honcho_cfg["ai_peer"] or honcho_cfg["host"] or "hermes"))
     search = search if isinstance(search, str) and search.strip() else None
     try:
         limit = int(limit or DEFAULT_HONCHO_LIMIT)
@@ -1113,8 +1120,8 @@ def _honcho_payload(
         "ai_observe_me": honcho_cfg["ai_observe_me"],
         "ai_observe_others": honcho_cfg["ai_observe_others"],
         "explicitly_configured": honcho_cfg["explicitly_configured"],
-        "user": {"peer_id": honcho_cfg["user_peer"], "card": [], "representation": "", "conclusions": [], "total_conclusions": 0, "total_card_facts": 0},
-        "ai": {"peer_id": honcho_cfg["ai_peer"], "card": [], "representation": "", "conclusions": [], "total_conclusions": 0, "total_card_facts": 0},
+        "user": {"peer_id": user_peer_id, "card": [], "representation": "", "conclusions": [], "total_conclusions": 0, "total_card_facts": 0},
+        "ai": {"peer_id": ai_peer_id, "card": [], "representation": "", "conclusions": [], "total_conclusions": 0, "total_card_facts": 0},
         "search_results": [],
         "search_result_count": 0,
         "limit": limit,
@@ -1133,8 +1140,6 @@ def _honcho_payload(
         get_honcho_client = _honcho_client_module().get_honcho_client
 
         client = get_honcho_client(cfg)
-        user_peer_id = str(honcho_cfg["user_peer"] or "user")
-        ai_peer_id = str(honcho_cfg["ai_peer"] or honcho_cfg["host"] or "hermes")
         user_peer_obj = client.peer(user_peer_id)
         ai_peer_obj = client.peer(ai_peer_id)
         base["user"].update(_call_peer_context(user_peer_obj, target=user_peer_id, search=search, limit=limit))

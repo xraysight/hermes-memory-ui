@@ -633,6 +633,33 @@ def test_honcho_payload_hides_api_key_and_fetches_peer_context(monkeypatch, tmp_
     assert ("context", "hermes", {"target": "hermes", "search_query": "xraysight", "search_top_k": 5}) in calls
 
 
+def test_honcho_payload_uses_provider_peer_ids(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text("memory:\n  provider: honcho\n", encoding="utf-8")
+    calls = []
+    install_fake_honcho_client(monkeypatch, tmp_path, calls)
+    config = sys.modules["plugins.memory.honcho.client"].HonchoClientConfig
+    monkeypatch.setattr(config, "peer_name", " Owner  Name ")
+    monkeypatch.setattr(config, "ai_peer", "-RU  Risk-")
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    payload = module._honcho_payload(limit=5, search="Risk")
+
+    assert payload["error"] is None
+    assert [call for call in calls if call[0] == "peer"] == [
+        ("peer", "Owner--Name"), ("peer", "-RU--Risk-"),
+    ]
+    assert [(call[1], call[2]["target"]) for call in calls if call[0] == "context"] == [
+        ("Owner--Name", "Owner--Name"), ("-RU--Risk-", "-RU--Risk-"),
+    ]
+    assert [call for call in calls if call[0] == "conclusions_of"] == [
+        ("conclusions_of", "-RU--Risk-", "Owner--Name"),
+        ("conclusions_of", "-RU--Risk-", "-RU--Risk-"),
+    ]
+    assert (payload["user_peer"], payload["ai_peer"]) == (" Owner  Name ", "-RU  Risk-")
+    assert (payload["user"]["peer_id"], payload["ai"]["peer_id"]) == ("Owner--Name", "-RU--Risk-")
+    assert [item["peer_id"] for item in payload["search_results"]] == ["-RU--Risk-"] * 3
+
+
 def test_honcho_payload_resolves_externally_installed_provider(monkeypatch, tmp_path):
     """Honcho installed as a catalog plugin is not importable as plugins.memory.honcho.
 
