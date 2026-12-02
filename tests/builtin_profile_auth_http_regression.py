@@ -8,8 +8,9 @@ socket peer; no gateway process, external providers, or user data are involved.
 from __future__ import annotations
 
 import asyncio
-import shutil
+import logging
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -46,6 +47,12 @@ async def _main() -> None:
         home = Path(temporary) / ".hermes"
         os.environ["HERMES_HOME"] = str(home)
         os.environ["HERMES_DASHBOARD_SESSION_TOKEN"] = "fixture-dashboard-owner"
+        # Keep the prepared interpreter when the child bootstraps in a disposable profile.
+        install_state = Path(temporary) / "install-state"
+        install_state.mkdir()
+        os.environ["HERMES_INSTALL_STATE_DIR"] = str(install_state)
+        logging.basicConfig(level=logging.WARNING)
+        logging.getLogger("hermes_cli.plugins").setLevel(logging.INFO)
         other = home / "profiles" / "other"
         denied = home / "profiles" / "denied"
         unconsented = home / "profiles" / "unconsented"

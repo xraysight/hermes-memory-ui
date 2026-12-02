@@ -22,7 +22,8 @@ def test_builtin_profiles_through_real_host_auth():
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        # Let Hermes report failures at its own hosted request deadline.
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

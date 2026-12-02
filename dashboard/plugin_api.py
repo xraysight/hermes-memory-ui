@@ -65,7 +65,7 @@ async def _check_routed_profile(profile: Optional[str] = Query(None)):
 router = APIRouter(dependencies=[Depends(_check_routed_profile)])
 
 
-PLUGIN_VERSION = "0.7.2"
+PLUGIN_VERSION = "0.7.3"
 ENTRY_DELIMITER = "\n§\n"
 DEFAULT_MEMORY_LIMIT = 2200
 DEFAULT_USER_LIMIT = 1375
