@@ -3,6 +3,7 @@ import json
 import sqlite3
 import sys
 import types
+from enum import Enum
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,12 @@ def test_session_search_payload_uses_source_aware_db_search(monkeypatch, tmp_pat
     db_calls = []
 
     class FakeSessionDB:
+        def __init__(self, *, db_path, read_only):
+            db_calls.append(("open", db_path, read_only))
+
+        def close(self):
+            db_calls.append(("close",))
+
         def search_messages(self, **kwargs):
             db_calls.append(("search_messages", kwargs))
             return [{
@@ -163,16 +170,25 @@ def test_session_search_payload_uses_source_aware_db_search(monkeypatch, tmp_pat
     assert payload["results"][0]["session_id"] == "s2"
     assert payload["results"][0]["source"] == "telegram"
     assert payload["results"][0]["messages"][0]["anchor"] is True
-    search_call = db_calls[0]
+    assert db_calls[0] == ("open", tmp_path / "state.db", True)
+    assert db_calls[-1] == ("close",)
+    search_call = db_calls[1]
     assert search_call[0] == "search_messages"
     assert search_call[1]["source_filter"] == ["telegram"]
     assert search_call[1]["limit"] == module.SESSION_SEARCH_SCAN_LIMIT
 
 
-def test_session_search_payload_maps_api_source_to_api_server(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source,canonical", [("api", "api-server"), ("Telegram", "telegram"), ("Paperclip", "Paperclip")])
+def test_session_search_payload_canonicalizes_source(monkeypatch, tmp_path, source, canonical):
     db_calls = []
 
     class FakeSessionDB:
+        def __init__(self, **_kwargs):
+            pass
+
+        def close(self):
+            pass
+
         def search_messages(self, **kwargs):
             db_calls.append(kwargs)
             return []
@@ -182,73 +198,38 @@ def test_session_search_payload_maps_api_source_to_api_server(monkeypatch, tmp_p
     monkeypatch.setitem(sys.modules, "hermes_state", fake_hermes_state)
 
     module = load_plugin_api(monkeypatch, tmp_path)
-    payload = module._session_search_payload(query="memory", source="api")
+    payload = module._session_search_payload(query="memory", source=source)
 
     assert payload["error"] is None
-    assert payload["source"] == "api-server"
-    assert db_calls[0]["source_filter"] == ["api-server"]
+    assert payload["source"] == canonical
+    assert db_calls[0]["source_filter"] == [canonical]
 
 
-def test_session_search_payload_normalizes_known_source_casing(monkeypatch, tmp_path):
-    db_calls = []
-
-    class FakeSessionDB:
-        def search_messages(self, **kwargs):
-            db_calls.append(kwargs)
-            return []
-
-    fake_hermes_state = types.ModuleType("hermes_state")
-    fake_hermes_state.SessionDB = FakeSessionDB
-    monkeypatch.setitem(sys.modules, "hermes_state", fake_hermes_state)
-
-    module = load_plugin_api(monkeypatch, tmp_path)
-    payload = module._session_search_payload(query="memory", source="Telegram")
-
-    assert payload["error"] is None
-    assert payload["source"] == "telegram"
-    assert db_calls[0]["source_filter"] == ["telegram"]
-
-
-def test_session_search_payload_preserves_custom_source_casing(monkeypatch, tmp_path):
-    db_calls = []
-
-    class FakeSessionDB:
-        def search_messages(self, **kwargs):
-            db_calls.append(kwargs)
-            return []
-
-    fake_hermes_state = types.ModuleType("hermes_state")
-    fake_hermes_state.SessionDB = FakeSessionDB
-    monkeypatch.setitem(sys.modules, "hermes_state", fake_hermes_state)
-
-    module = load_plugin_api(monkeypatch, tmp_path)
-    payload = module._session_search_payload(query="memory", source="Paperclip")
-
-    assert payload["error"] is None
-    assert payload["source"] == "Paperclip"
-    assert db_calls[0]["source_filter"] == ["Paperclip"]
-
-
-def test_session_search_payload_reads_anchored_view_from_storage_interface(monkeypatch, tmp_path):
+@pytest.mark.parametrize("sort,read_error", [
+    ("newest", False), ("oldest", False), pytest.param("newest", True, id="reader-failure"),
+])
+def test_session_search_payload_uses_persistence_without_legacy_module(monkeypatch, tmp_path, sort, read_error):
     calls = []
 
-    class FakeSessionDB:
-        # No get_anchored_view: the anchored view must come from the store.
-        def search_messages(self, **kwargs):
-            calls.append(("search_messages", kwargs["source_filter"]))
-            return [{
-                "id": 43,
-                "session_id": "s2",
-                "role": "user",
-                "source": "telegram",
-                "model": "test-model",
-                "session_started": 123,
-                "snippet": "telegram result",
-            }]
+    class SearchSort(Enum):
+        NEWEST = "newest"
+        OLDEST = "oldest"
 
-        def get_session(self, session_id):
-            calls.append(("get_session", session_id))
-            return {"source": "telegram", "title": "Telegram memory UI work", "started_at": 123, "model": "test-model"}
+    def search_messages(**kwargs):
+        calls.append(("search_messages", kwargs))
+        if read_error:
+            raise RuntimeError("Search index unavailable")
+        hit = dict(role="user", source="telegram", model="test-model", session_started=123, snippet="telegram result")
+        return (
+            types.SimpleNamespace(message_id=43, session_id="s2", **hit),
+            types.SimpleNamespace(message_id=44, session_id="s3", **hit),
+        )
+
+    def get_session(session_id):
+        calls.append(("get_session", session_id))
+        if session_id == "s1":
+            return types.SimpleNamespace(source="cli", title="Root", started_at=100, model="root-model")
+        return types.SimpleNamespace(source="telegram", title="Telegram memory UI work", started_at=123, model="test-model")
 
     def record(message_id, role, content, timestamp, **tool_fields):
         fields = {"tool_name": None, "tool_calls": (), "tool_call_id": None, **tool_fields}
@@ -268,7 +249,11 @@ def test_session_search_payload_reads_anchored_view_from_storage_interface(monke
                 bookend_end=(record(99, "tool", "last turn", 9.5, tool_name="lookup", tool_call_id="call-1"),),
             )
 
-    store = types.SimpleNamespace(messages=FakeMessages())
+    store = types.SimpleNamespace(
+        messages=FakeMessages(),
+        search=types.SimpleNamespace(search_messages=search_messages),
+        sessions=types.SimpleNamespace(get=get_session),
+    )
 
     class FakeReader:
         def __init__(self, target):
@@ -281,17 +266,13 @@ def test_session_search_payload_reads_anchored_view_from_storage_interface(monke
             calls.append(("close",))
             return False
 
-    fake_hermes_state = types.ModuleType("hermes_state")
-    fake_hermes_state.SessionDB = FakeSessionDB
-    monkeypatch.setitem(sys.modules, "hermes_state", fake_hermes_state)
-
-    fake_tools = types.ModuleType("tools")
+    monkeypatch.setitem(sys.modules, "hermes_state", None)
+    search_module = types.ModuleType("persistence.conversation.search")
+    setattr(search_module, "SearchSort", SearchSort)
+    monkeypatch.setitem(sys.modules, "persistence.conversation.search", search_module)
     fake_session_search_tool = types.ModuleType("tools.session_search_tool")
-    fake_session_search_tool._resolve_to_parent = (
-        lambda db, session_id: calls.append(("resolve_to_parent", db is store, session_id)) or "s1"
-    )
+    setattr(fake_session_search_tool, "_resolve_to_parent", lambda _store, sid: ("s1", sid == "s2"))
     fake_session_search_tool._format_timestamp = lambda value: f"ts:{value}"
-    monkeypatch.setitem(sys.modules, "tools", fake_tools)
     monkeypatch.setitem(sys.modules, "tools.session_search_tool", fake_session_search_tool)
 
     module = load_plugin_api(monkeypatch, tmp_path)
@@ -300,7 +281,13 @@ def test_session_search_payload_reads_anchored_view_from_storage_interface(monke
     fake_persistence.open_persistence_reader = FakeReader
     monkeypatch.setitem(sys.modules, "persistence_assembly", fake_persistence)
 
-    payload = module._session_search_payload(query="memory", limit=3, sort="newest", source="telegram")
+    payload = module._session_search_payload(query="memory", limit=3, sort=sort, source="telegram")
+
+    if read_error:
+        assert payload["error"] == "Search index unavailable"
+        assert payload["results"] == []
+        assert calls[-1] == ("close",)
+        return
 
     assert payload["error"] is None
     assert payload["count"] == 1
@@ -308,6 +295,7 @@ def test_session_search_payload_reads_anchored_view_from_storage_interface(monke
     assert result["session_id"] == "s2"
     assert result["parent_session_id"] == "s1"
     assert result["title"] == "Telegram memory UI work"
+    assert (result["source"], result["model"], result["when"]) == ("telegram", "test-model", "ts:123")
     assert result["bookend_start"] == [{"id": 1, "role": "user", "content": "first turn", "timestamp": 1.5}]
     assert result["messages"] == [
         {"id": 42, "role": "assistant", "content": "earlier turn", "timestamp": 2.5, "tool_calls": [{"id": "call-1"}]},
@@ -317,14 +305,32 @@ def test_session_search_payload_reads_anchored_view_from_storage_interface(monke
         {"id": 99, "role": "tool", "content": "last turn", "timestamp": 9.5, "tool_name": "lookup", "tool_call_id": "call-1"},
     ]
     assert (result["messages_before"], result["messages_after"]) == (7, 2)
+    search_kwargs = calls[1][1]
+    assert search_kwargs["sort"] is SearchSort(sort)
+    assert search_kwargs["source_filter"] == ["telegram"]
+    assert search_kwargs["exclude_sources"] == ["tool"]
+    assert search_kwargs["role_filter"] == ["user", "assistant"]
+    assert search_kwargs["limit"] == module.SESSION_SEARCH_SCAN_LIMIT
     assert calls == [
         ("open_persistence_reader", tmp_path),
-        ("search_messages", ["telegram"]),
-        ("resolve_to_parent", True, "s2"),
+        ("search_messages", search_kwargs),
         ("read_anchored_view", "s2", 43, 5, 3),
-        ("get_session", "s1"),
+        ("get_session", "s2"),
         ("close",),
     ]
+
+
+def test_session_search_does_not_fall_back_on_broken_persistence_import(monkeypatch, tmp_path):
+    module = load_plugin_api(monkeypatch, tmp_path)
+    monkeypatch.delitem(sys.modules, "persistence_assembly")
+    monkeypatch.setitem(sys.modules, "hermes_state", None)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "persistence_assembly.py").write_text("import missing_persistence_dependency\n", encoding="utf-8")
+
+    payload = module._session_search_payload(query="memory", source="telegram")
+
+    assert "missing_persistence_dependency" in payload["error"]
+    assert payload["results"] == []
 
 
 def test_mem0_config_hides_api_key_and_uses_memory_client(monkeypatch, tmp_path):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise built-in profile authorization through Hermes' real HTTP auth layer.
+"""Exercise memory and session search through Hermes' real HTTP auth layer.
 
 Uses temporary profiles, the native ticket issuer/redemption and request guards,
 plus the host's real plugin discovery and consent policy. ASGI supplies a local
@@ -24,6 +24,7 @@ from profile_scope_http_regression import _hermes_agent_source
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "hermes-memory-ui"
 BASE = f"/api/plugins/{PLUGIN}/builtin"
+SEARCH = f"/api/plugins/{PLUGIN}/session-search"
 
 
 def _profile(home: Path, marker: str, consent: str) -> None:
@@ -37,6 +38,28 @@ def _profile(home: Path, marker: str, consent: str) -> None:
     )
 
 
+def _seed_sessions(home: Path, marker: str) -> tuple[int, int]:
+    from persistence import SessionId
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    root, child = SessionId("root"), SessionId("child")
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession(root, "cli"))
+        store.sessions.create(NewSession(child, "api-server", parent_session_id=root, model="child-model"))
+        store.sessions.set_title(child, marker)
+        older = store.messages.append(child, NewMessage("user", f"needle older {marker}", 1.0))
+        newer = store.messages.append(child, NewMessage("assistant", f"needle newer {marker}", 2.0))
+        # A global newest-first scan would be filled by the wrong source.
+        for timestamp in range(3, 54):
+            store.messages.append(root, NewMessage("user", "needle from CLI", float(timestamp)))
+        tool = SessionId("tool-session")
+        store.sessions.create(NewSession(tool, "tool"))
+        store.messages.append(tool, NewMessage("user", "needle from tool", 54.0))
+    return older, newer
+
+
 async def _main() -> None:
     source = _hermes_agent_source()
     with tempfile.TemporaryDirectory(prefix="memory-ui-auth-") as temporary:
@@ -44,7 +67,8 @@ async def _main() -> None:
         # roots and native authorities all belong to this disposable fixture.
         os.environ["HOME"] = temporary
         os.environ["USERPROFILE"] = temporary
-        home = Path(temporary) / ".hermes"
+        # The host's pytest guard treats $HOME/.hermes as a production store.
+        home = Path(temporary) / "hermes-home"
         os.environ["HERMES_HOME"] = str(home)
         os.environ["HERMES_DASHBOARD_SESSION_TOKEN"] = "fixture-dashboard-owner"
         # Keep the prepared interpreter when the child bootstraps in a disposable profile.
@@ -64,6 +88,8 @@ async def _main() -> None:
             shutil.copytree(ROOT / "dashboard", target / "plugins" / PLUGIN / "dashboard")
             shutil.copyfile(ROOT / "plugin.yaml", target / "plugins" / PLUGIN / "plugin.yaml")
         sys.path.insert(0, str(source))
+        ids = _seed_sessions(home, "A-PRIVATE")
+        assert _seed_sessions(other, "B-PRIVATE") == ids
         from gateway.runtime_bootstrap import TicketStore
         from gateway.session_authorities import SessionAuthorities
         from hermes_cli import web_server as web
@@ -122,6 +148,29 @@ async def _main() -> None:
             # Legacy clients must not mistake the launch profile's data for their selection.
             assert (await client.get(f"{BASE}?memory_profile=other", headers=owner)).status_code == 400
             assert entries(await client.get(BASE, headers=owner)) == ["A-PRIVATE"]
+
+            params = {"query": "needle", "source": "api", "limit": 1}
+            assert (await client.get(SEARCH, params=params)).status_code == 401
+            response = await client.get(SEARCH, params={**params, "profile": "other"}, headers=native_headers())
+            assert response.status_code == 403, (response.status_code, response.text)
+            for profile, marker, sort, word, message_id in (
+                ("default", "A-PRIVATE", "newest", "newer", ids[1]),
+                ("other", "B-PRIVATE", "newest", "newer", ids[1]),
+                ("default", "A-PRIVATE", "oldest", "older", ids[0]),
+            ):
+                response = await client.get(SEARCH, params={**params, "profile": profile, "sort": sort}, headers=owner)
+                assert response.status_code == 200, response.text
+                data = response.json()
+                assert data["error"] is None and data["count"] == 1, data
+                result, = data["results"]
+                assert (result["session_id"], result["parent_session_id"]) == ("child", "root")
+                assert (result["source"], result["title"], result["model"]) == ("api-server", marker, "child-model")
+                anchor, = [message for message in result["messages"] if message.get("anchor")]
+                assert anchor["id"] == result["match_message_id"] == message_id
+                assert anchor["content"] == f"needle {word} {marker}"
+            response = await client.get(SEARCH, params={**params, "source": "tool"}, headers=owner)
+            assert response.status_code == 200, response.text
+            assert response.json()["error"] is None and response.json()["results"] == [], response.text
         print("builtin-profile auth HTTP regression: ok")
 
 

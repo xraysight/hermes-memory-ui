@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -65,7 +66,7 @@ async def _check_routed_profile(profile: Optional[str] = Query(None)):
 router = APIRouter(dependencies=[Depends(_check_routed_profile)])
 
 
-PLUGIN_VERSION = "0.7.3"
+PLUGIN_VERSION = "0.7.4"
 ENTRY_DELIMITER = "\n§\n"
 DEFAULT_MEMORY_LIMIT = 2200
 DEFAULT_USER_LIMIT = 1375
@@ -392,11 +393,14 @@ def _format_session_timestamp(value: Any) -> str:
         return str(value or "unknown")
 
 
-def _session_lineage_root(db: Any, session_id: str) -> str:
+def _session_lineage_root(backend: Any, session_id: str) -> str:
     try:
         from tools.session_search_tool import _resolve_to_parent  # type: ignore
 
-        return _resolve_to_parent(db, session_id)
+        root = _resolve_to_parent(backend, session_id)
+        if isinstance(root, tuple):
+            root = root[0]
+        return root if isinstance(root, str) and root else session_id
     except Exception:
         return session_id
 
@@ -432,34 +436,48 @@ def _source_filtered_session_search(query: str, *, source: str, limit: int, sort
     """Run source-aware session search without post-filtering a capped global result set."""
     try:
         from persistence_assembly import open_persistence_reader, profile_scope  # type: ignore
-    except ImportError:  # Hermes before the storage interface: its SessionDB serves every read below.
-        return _search_sessions_by_source(None, query, source=source, limit=limit, sort=sort)
+    except ModuleNotFoundError as exc:
+        if exc.name != "persistence_assembly":
+            raise
+        from hermes_state import SessionDB  # type: ignore
+
+        with closing(SessionDB(db_path=_hermes_home() / "state.db", read_only=True)) as db:
+            return _search_sessions_by_source(db, query, source=source, limit=limit, sort=sort, legacy=True)
     with open_persistence_reader(profile_scope().profile_dir) as store:
         return _search_sessions_by_source(store, query, source=source, limit=limit, sort=sort)
 
 
-def _search_sessions_by_source(store: Any, query: str, *, source: str, limit: int, sort: str) -> Dict[str, Any]:
-    # search_messages and get_session still go through hermes_state, which Hermes v0.27.0 removes; read them from the store then.
-    from hermes_state import SessionDB  # type: ignore
-
-    db = SessionDB()
-    raw_results = db.search_messages(
+def _search_sessions_by_source(
+    backend: Any, query: str, *, source: str, limit: int, sort: str, legacy: bool = False,
+) -> Dict[str, Any]:
+    filters = dict(
         query=query,
         source_filter=[source],
         exclude_sources=["tool"],
         role_filter=["user", "assistant"],
         limit=SESSION_SEARCH_SCAN_LIMIT,
         offset=0,
-        sort=sort,
-    ) or []
+    )
+    if legacy:
+        raw_results = backend.search_messages(sort=sort, **filters) or []
+    else:
+        from persistence.conversation.search import SearchSort  # type: ignore
+
+        raw_results = [
+            {"id": hit.message_id, "session_id": hit.session_id, "role": hit.role, "snippet": hit.snippet,
+             "source": hit.source, "model": hit.model, "session_started": hit.session_started}
+            for hit in backend.search.search_messages(
+                sort=SearchSort(sort),
+                fields=("id", "session_id", "role", "snippet", "source", "model", "session_started"),
+                **filters,
+            )
+        ]
     seen_sessions: Dict[str, Dict[str, Any]] = {}
     for row in raw_results:
         raw_sid = row.get("session_id") or ""
-        lineage_root = _session_lineage_root(db if store is None else store, raw_sid)
+        lineage_root = _session_lineage_root(backend, raw_sid)
         if lineage_root not in seen_sessions:
-            item = dict(row)
-            item["_lineage_root"] = lineage_root
-            seen_sessions[lineage_root] = item
+            seen_sessions[lineage_root] = row
         if len(seen_sessions) >= limit:
             break
 
@@ -468,11 +486,21 @@ def _search_sessions_by_source(store: Any, query: str, *, source: str, limit: in
         hit_sid = match_info.get("session_id") or lineage_root
         msg_id = match_info.get("id")
         try:
-            view = db.get_anchored_view(hit_sid, msg_id, window=5, bookend=3) if store is None else _anchored_view(store, hit_sid, msg_id)
+            view = (
+                backend.get_anchored_view(hit_sid, msg_id, window=5, bookend=3) if legacy
+                else _anchored_view(backend, hit_sid, msg_id)
+            )
         except Exception:
             continue
         try:
-            session_meta = db.get_session(lineage_root) or {}
+            if legacy:
+                session_meta = backend.get_session(hit_sid) or {}
+            else:
+                record = backend.sessions.get(hit_sid)
+                session_meta = {
+                    "started_at": record.started_at, "source": record.source,
+                    "model": record.model, "title": record.title,
+                } if record is not None else {}
         except Exception:
             session_meta = {}
         entry: Dict[str, Any] = {
