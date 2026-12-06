@@ -1911,6 +1911,25 @@ def test_byterover_context_tree_excerpt_rejects_sibling_prefix_paths(monkeypatch
     assert result["excerpt"] == "safe fallback excerpt"
 
 
+@pytest.mark.parametrize("project_kind", ["missing", "file"])
+def test_byterover_invalid_project_never_launches_project_commands(monkeypatch, tmp_path, project_kind):
+    project = tmp_path / "invalid-project"
+    if project_kind == "file":
+        project.touch()
+    brv, log_path = write_fake_brv(tmp_path)
+    monkeypatch.setenv("FAKE_BRV_LOG", str(log_path))
+    (tmp_path / "byterover.json").write_text(json.dumps({"brv_path": str(brv), "project_root": str(project)}), encoding="utf-8")
+    module = load_plugin_api(monkeypatch, tmp_path)
+
+    payload = module._byterover_payload(search="dashboard")
+    query = module._byterover_query_payload("What is memory UI?")
+
+    assert not log_path.exists(), "invalid project must not launch even brv locations"
+    for data in (payload, query):
+        assert data["project_exists"] is False
+        assert "project_root is not a valid directory" in data["error"]
+
+
 def test_byterover_search_requires_project_root_to_avoid_creating_context(monkeypatch, tmp_path):
     brv, log_path = write_fake_brv(tmp_path)
     monkeypatch.setenv("FAKE_BRV_LOG", str(log_path))
@@ -1922,10 +1941,8 @@ def test_byterover_search_requires_project_root_to_avoid_creating_context(monkey
     query = module._byterover_query_payload("What is memory UI?")
 
     assert payload["provider_configured"] is True
-    assert payload["locations"]
+    assert payload["locations"] == []
     assert payload["results"] == []
     assert "project_root is not configured" in payload["error"]
     assert "project_root is not configured" in query["error"]
-    calls = [json.loads(line)["argv"] for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert ["locations", "--format", "json"] in calls
-    assert not any(call and call[0] in {"search", "query", "status"} for call in calls)
+    assert not log_path.exists(), "no project must not launch even brv locations"

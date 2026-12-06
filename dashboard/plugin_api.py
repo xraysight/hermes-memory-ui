@@ -2234,7 +2234,7 @@ def _load_byterover_config(config: Optional[Dict[str, Any]] = None) -> Dict[str,
         "resolved_brv_path": resolved_brv or "",
         "brv_available": bool(resolved_brv),
         "project_root": project_root,
-        "project_exists": bool(project_root and Path(project_root).exists()),
+        "project_exists": bool(project_root and Path(project_root).is_dir()),
         "search_scope": search_scope,
         "query_timeout": max(1, min(query_timeout, 300)),
     }
@@ -2278,11 +2278,14 @@ def _run_byterover_command(cfg: Dict[str, Any], args: List[str], *, timeout: int
     brv = cfg.get("resolved_brv_path") or cfg.get("brv_path") or "brv"
     if not cfg.get("brv_available"):
         return {"ok": False, "error": "brv command not found. Install ByteRover CLI or set BRV_PATH.", "data": None}
-    cwd = cfg.get("project_root") or "/tmp"
+    cwd = cfg.get("project_root")
     try:
+        # Even locations connects to the daemon with a project and can register it.
+        if not cwd or not Path(cwd).is_dir():
+            return {"ok": False, "error": "ByteRover project_root is not a valid directory.", "data": None}
         result = subprocess.run(
             [str(brv), *args],
-            cwd=cwd if Path(cwd).exists() else "/tmp",
+            cwd=cwd,
             env=_profile_child_env(),
             text=True,
             stdout=subprocess.PIPE,
@@ -2493,6 +2496,10 @@ def _byterover_payload(
     if not cfg["brv_available"]:
         base["error"] = "brv command not found. Install ByteRover CLI or set BRV_PATH."
         return base
+    if not cfg["project_root"]:
+        if search:
+            base["error"] = "ByteRover project_root is not configured. Set project_root in $HERMES_HOME/byterover.json or BYTEROVER_PROJECT_ROOT before running search."
+        return base
 
     locations = _run_byterover_command(cfg, ["locations", "--format", "json"], timeout=20)
     if locations["ok"]:
@@ -2503,17 +2510,13 @@ def _byterover_payload(
     elif locations["error"]:
         base["error"] = locations["error"]
 
-    status_args = ["status", "--format", "json"]
-    if cfg.get("project_root"):
-        status = _run_byterover_command(cfg, status_args, timeout=20)
-        if status["ok"]:
-            base["status"] = _json_safe(_unwrap_byterover_data(status["data"]))
-        elif status["error"] and not base["error"]:
-            base["error"] = status["error"]
-    elif search:
-        base["error"] = "ByteRover project_root is not configured. Set project_root in $HERMES_HOME/byterover.json or BYTEROVER_PROJECT_ROOT before running search."
+    status = _run_byterover_command(cfg, ["status", "--format", "json"], timeout=20)
+    if status["ok"]:
+        base["status"] = _json_safe(_unwrap_byterover_data(status["data"]))
+    elif status["error"] and not base["error"]:
+        base["error"] = status["error"]
 
-    if search and cfg.get("project_root"):
+    if search:
         search_args = ["search", search, "--format", "json", "--limit", str(limit)]
         if cfg.get("search_scope"):
             search_args.extend(["--scope", str(cfg["search_scope"])])

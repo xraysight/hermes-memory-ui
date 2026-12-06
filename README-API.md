@@ -158,6 +158,8 @@ curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/mnemosyne/prefetch?quer
 
 Returns read-only ByteRover CLI status, registered locations, and optional BM25 search results.
 
+No ByteRover subprocess is launched without an existing directory configured as `project_root`; `project_exists` reports whether that path is a directory. `locations` comes from the ByteRover registry and is not filtered by Hermes profile.
+
 Query parameters:
 
 - `limit`: 1-50, default 10

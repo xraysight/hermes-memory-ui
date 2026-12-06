@@ -251,19 +251,20 @@ async def _main() -> None:
         fake_brv = Path(raw_root) / "brv"
         fake_brv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_brv.chmod(0o755)
-        project = Path(raw_root) / "project"
-        project.mkdir()
         for home in (default_home, other_home):
+            (home / "byterover").mkdir()
             (home / "byterover.json").write_text(
-                json.dumps({"brv_path": str(fake_brv), "project_root": str(project)}),
+                json.dumps({"brv_path": str(fake_brv), "project_root": "$HERMES_HOME/byterover"}),
                 encoding="utf-8",
             )
 
         child_envs = []
+        child_cwds = []
         real_subprocess_run = plugin_api.subprocess.run
 
         def fake_subprocess_run(argv, **kwargs):
             child_envs.append(dict(kwargs["env"]))
+            child_cwds.append(Path(kwargs["cwd"]))
             return subprocess.CompletedProcess(
                 argv,
                 0,
@@ -278,12 +279,17 @@ async def _main() -> None:
                     f"/api/plugins/hermes-memory-ui/byterover/query?query=offline&profile={profile}"
                 )
                 response.raise_for_status()
-                assert response.json()["answer"] == "offline"
+                data = response.json()
+                assert data["answer"] == "offline"
+                assert data["provider_configured"] is False
         finally:
             plugin_api.subprocess.run = real_subprocess_run
 
         child_keys = [env.get("MEM0_API_KEY") for env in child_envs]
         child_only = [env.get("CHILD_ONLY_SECRET") for env in child_envs]
+        assert child_cwds == [
+            home / "byterover" for home in (default_home, other_home, default_home) for _ in range(3)
+        ]
         assert child_keys == [
             "profile-A-key", "profile-A-key", "profile-A-key",
             "profile-B-key", "profile-B-key", "profile-B-key",
