@@ -265,7 +265,7 @@ Hindsight memory section, displayed when `memory.provider` is currently `hindsig
 
 ByteRover memory section, displayed when `memory.provider` is currently `byterover`:
 
-- whether ByteRover is the active provider
+- whether ByteRover is the configured provider
 - whether the `brv` CLI is available
 - configured project root and optional search scope
 - registered ByteRover locations
@@ -409,30 +409,31 @@ It does not expose `hindsight_retain` or any write UI.
 
 ## ByteRover configuration
 
-ByteRover support uses the local `brv` CLI. The plugin reads non-secret configuration from `$HERMES_HOME/byterover.json`, from `plugins.hermes-memory-ui.byterover` in Hermes config, or from environment variables.
+Since Hermes Agent v0.23.6, the ByteRover memory provider is an [unsupported Hermes Labs plugin](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory-providers#byterover-and-retaindb-hermes-labs), not bundled with Hermes. Memory UI does not load that provider. It runs the separately installed `brv` CLI on the machine serving the plugin API. By default, it looks for `brv` on that process's `PATH`. If it is not there, set `brv_path` or `BRV_PATH` to the executable's absolute path.
 
-Example `$HERMES_HOME/byterover.json`:
+Set `project_root` explicitly for project status, search, and query. To view the Hermes provider's existing tree, point it at `$HERMES_HOME/byterover` in the profile you want to inspect. Memory UI expands `$HERMES_HOME` to that profile's home but does not choose this directory automatically. If you already point to another ByteRover project, keep that path.
+
+Example `$HERMES_HOME/byterover.json` for the Hermes provider's tree:
 
 ```json
 {
   "brv_path": "brv",
-  "project_root": "/path/to/project",
-  "search_scope": "docs/",
+  "project_root": "$HERMES_HOME/byterover",
   "query_timeout": 60
 }
 ```
 
-Environment values:
+You can also configure these settings under `plugins.hermes-memory-ui.byterover` in Hermes config or use these environment variables:
 
 - `BRV_PATH`
 - `BYTEROVER_PROJECT_ROOT`
 - `BYTEROVER_SEARCH_SCOPE`
 - `BYTEROVER_QUERY_TIMEOUT`
 
-The plugin performs read-only/query-only CLI calls:
+The plugin performs these read-only/query-only CLI calls, running `status`, `search`, and `query` from `project_root`:
 
 - `brv locations --format json`
-- `brv status --format json [--project-root ...]`
+- `brv status --format json`
 - `brv search QUERY --format json --limit N [--scope ...]`
 - `brv query QUERY --format json` only after the user clicks `Run query`
 
@@ -573,7 +574,7 @@ The plugin script is loading before or outside the Hermes dashboard plugin runti
 - Local `mem0.Memory` stores are not supported; this plugin mirrors Hermes' current cloud/API-oriented Mem0 provider.
 - Honcho support depends on Hermes' bundled Honcho provider helpers and a configured Honcho API key or base URL.
 - Hindsight recall and reflect require an installed Hermes Hindsight provider (catalog or older bundled copy) and a configured Hindsight Cloud/local setup. Contents require `hindsight_client`; embedded endpoint discovery uses `hindsight_embed` when available and has a limited env/default fallback.
-- ByteRover support depends on the `brv` CLI being available in the serving Hermes environment and, for project-specific status/search, a configured or auto-detected ByteRover project.
+- ByteRover requires the `brv` CLI in the serving Hermes environment and an explicit `project_root` for project status, search, and query.
 - No pagination yet; use `limit` filter.
 
 ## License

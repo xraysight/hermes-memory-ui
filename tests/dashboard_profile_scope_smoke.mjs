@@ -199,6 +199,25 @@ function visit(value, callback) {
   visit(value.props?.children, callback)
 }
 
+for (const [project_root, project_exists, projectLabel] of [
+  ['', false, 'project not configured'],
+  ['/synthetic/missing', false, 'project path not found'],
+  ['/synthetic/byterover', true, 'project set']
+]) {
+  const harness = makeHarness('?profile=alpha', {
+    initialSnapshot: {
+      builtin: snapshot.builtin,
+      byterover: { ...snapshot.byterover, project_root, project_exists }
+    },
+    renderTree: true
+  })
+  const text = textContent(harness.render('byterover-project'))
+  assert.ok(text.includes(projectLabel), `ByteRover should show "${projectLabel}"`)
+  assert.ok(text.includes('configured provider'))
+  assert.doesNotMatch(text, /active provider|auto project|auto-detected project root/)
+  if (project_root) assert.ok(text.includes(project_root))
+}
+
 const actionLabels = new Set([
   'Search sessions',
   'Run query',

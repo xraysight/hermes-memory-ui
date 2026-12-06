@@ -740,13 +740,13 @@
           e("p", null, "Read-only ByteRover memory search and explicit query results via brv CLI.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "configured provider" : "provider not configured"),
           e(Badge, { tone: data.brv_available ? "outline" : "secondary" }, data.brv_available ? "brv found" : "brv missing"),
-          e(Badge, { tone: data.project_exists ? "outline" : "secondary" }, data.project_exists ? "project set" : "auto project")
+          e(Badge, { tone: data.project_exists ? "outline" : "secondary" }, data.project_exists ? "project set" : data.project_root ? "project path not found" : "project not configured")
         )
       ),
       e("div", { className: "memory-ui-grid-1" },
-        e(StatCard, { label: "Project", value: data.project_root || "auto", hint: data.project_root ? "configured project root" : "auto-detected project root" })
+        e(StatCard, { label: "Project", value: data.project_root || "Not configured", hint: data.project_root ? "configured project root" : "Set project_root in $HERMES_HOME/byterover.json" })
       ),
       e(Card, null,
         e(CardContent, { className: "memory-ui-controls memory-ui-controls-compact" },
@@ -1164,7 +1164,7 @@
             showMem0 ? e(StatCard, { label: "Mem0", value: mem0 ? mem0.total_memories : 0, hint: "Mem0 memories" }) : null,
             showHoncho ? e(StatCard, { label: "Honcho", value: honcho ? (((honcho.user.total_conclusions != null ? honcho.user.total_conclusions : (honcho.user.conclusions || []).length)) + ((honcho.ai.total_conclusions != null ? honcho.ai.total_conclusions : (honcho.ai.conclusions || []).length))) : 0, hint: "total conclusions" }) : null,
             showMnemosyne ? e(StatCard, { label: "Mnemosyne", value: mnemosyne ? (mnemosyne.total_memories || 0) : 0, hint: "local episodes" }) : null,
-            showByteRover ? e(StatCard, { label: "ByteRover", value: byterover && byterover.project_exists ? "active" : "configured", hint: "search/query memory" }) : null,
+            showByteRover ? e(StatCard, { label: "ByteRover", value: "configured", hint: "search/query memory" }) : null,
             showHindsight ? e(StatCard, { label: "Hindsight", value: hindsight ? (hindsight.bank_id || "active") : "—", hint: "query-only memory" }) : null,
             e(StatCard, { label: "Hermes home", value: builtin ? "active" : "—", hint: builtin ? builtin.hermes_home : "loading" }),
             e(StatCard, { label: "Generated", value: snapshot.generated_at ? fmtTime(snapshot.generated_at) : "—", hint: "snapshot time" })
