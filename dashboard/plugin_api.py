@@ -273,6 +273,32 @@ def _dig(data: Dict[str, Any], *keys: str, default: Any = None) -> Any:
     return cur
 
 
+KNOWN_MEMORY_PROVIDERS = ("holographic", "mem0", "honcho", "mnemosyne", "hindsight", "byterover")
+
+
+def _memory_provider(config: Dict[str, Any]) -> Optional[str]:
+    """Return the memory provider whose view should be shown.
+
+    ``memory.provider`` names the provider Hermes loads. A provider that wraps
+    one of the supported providers (for example, a filtering or redacting
+    wrapper) registers under its own name, so it would otherwise hide that
+    provider's view. ``plugins.hermes-memory-ui.provider_aliases`` maps such a
+    name to the supported provider it wraps, e.g.
+    ``{"my-wrapped-hindsight": "hindsight"}``. Only this plugin reads the
+    mapping; Hermes still loads the provider named in ``memory.provider``.
+    Aliases that do not point to a supported provider are ignored.
+    """
+    provider = _dig(config, "memory", "provider", default=None)
+    if not isinstance(provider, str):
+        return provider
+    aliases = _dig(config, "plugins", "hermes-memory-ui", "provider_aliases", default={})
+    if isinstance(aliases, dict):
+        target = aliases.get(provider)
+        if isinstance(target, str) and target.strip().lower() in KNOWN_MEMORY_PROVIDERS:
+            return target.strip().lower()
+    return provider
+
+
 def _memory_limits(config: Dict[str, Any]) -> Dict[str, int]:
     memory_cfg = config.get("memory", {}) if isinstance(config.get("memory"), dict) else {}
     # Keep a few aliases to survive config key naming changes across Hermes versions.
@@ -628,7 +654,7 @@ def _holographic_payload(
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
     db_path = _resolve_holographic_db(config)
-    provider = _dig(config, "memory", "provider", default=None)
+    provider = _memory_provider(config)
     category = category if isinstance(category, str) and category.strip() else None
     search = search if isinstance(search, str) and search.strip() else None
     try:
@@ -798,7 +824,7 @@ def _mem0_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
-    provider = _dig(config, "memory", "provider", default=None)
+    provider = _memory_provider(config)
     mem0_cfg = _load_mem0_config(config)
     search = search if isinstance(search, str) and search.strip() else None
     try:
@@ -918,7 +944,7 @@ def _normalize_honcho_conclusion(item: Any, index: int) -> Dict[str, Any]:
 
 def _honcho_config_payload(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
-    provider = _dig(config, "memory", "provider", default=None)
+    provider = _memory_provider(config)
     fallback_path = _hermes_home() / "honcho.json"
     base: Dict[str, Any] = {
         "provider_configured": provider == "honcho",
@@ -1216,7 +1242,7 @@ def _load_mnemosyne_config(config: Optional[Dict[str, Any]] = None) -> Dict[str,
     db_path = _resolve_mnemosyne_db_path(config)
     prefetch_chars = _env_value("MNEMOSYNE_PREFETCH_CONTENT_CHARS", "")
     return {
-        "provider_configured": _dig(config, "memory", "provider", default=None) == "mnemosyne",
+        "provider_configured": _memory_provider(config) == "mnemosyne",
         "config_path": str(_hermes_home() / "config.yaml"),
         "data_dir": str(data_dir),
         "db_path": str(db_path),
@@ -1735,7 +1761,7 @@ def _load_hindsight_config(config: Optional[Dict[str, Any]] = None) -> Dict[str,
     if budget not in VALID_HINDSIGHT_BUDGETS:
         budget = "mid"
     return {
-        "provider_configured": _dig(config, "memory", "provider", default=None) == "hindsight",
+        "provider_configured": _memory_provider(config) == "hindsight",
         "config_path": str(config_path),
         "config_exists": bool(config_exists),
         "mode": mode,
@@ -2460,7 +2486,7 @@ def _byterover_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
-    provider = _dig(config, "memory", "provider", default=None)
+    provider = _memory_provider(config)
     cfg = _load_byterover_config(config)
     search = search if isinstance(search, str) and search.strip() else None
     try:
@@ -2594,7 +2620,7 @@ async def status() -> Dict[str, Any]:
         "holographic": {
             "db_path": str(db_path),
             "db_exists": db_path.exists(),
-            "provider_configured": _dig(config, "memory", "provider", default=None) == "holographic",
+            "provider_configured": _memory_provider(config) == "holographic",
         },
         "mem0": {
             "config_path": mem0_cfg["config_path"],
@@ -2602,7 +2628,7 @@ async def status() -> Dict[str, Any]:
             "api_key_present": mem0_cfg["api_key_present"],
             "user_id": mem0_cfg["user_id"],
             "agent_id": mem0_cfg["agent_id"],
-            "provider_configured": _dig(config, "memory", "provider", default=None) == "mem0",
+            "provider_configured": _memory_provider(config) == "mem0",
         },
         "honcho": {
             "config_path": honcho_cfg["config_path"],
@@ -2616,7 +2642,7 @@ async def status() -> Dict[str, Any]:
             "ai_peer": honcho_cfg["ai_peer"],
             "recall_mode": honcho_cfg["recall_mode"],
             "session_strategy": honcho_cfg["session_strategy"],
-            "provider_configured": _dig(config, "memory", "provider", default=None) == "honcho",
+            "provider_configured": _memory_provider(config) == "honcho",
         },
         "mnemosyne": {
             "config_path": mnemosyne_cfg["config_path"],
@@ -2635,7 +2661,7 @@ async def status() -> Dict[str, Any]:
             "project_root": byterover_cfg["project_root"],
             "project_exists": byterover_cfg["project_exists"],
             "search_scope": byterover_cfg["search_scope"],
-            "provider_configured": _dig(config, "memory", "provider", default=None) == "byterover",
+            "provider_configured": _memory_provider(config) == "byterover",
         },
         "hindsight": {
             "config_path": hindsight_cfg["config_path"],

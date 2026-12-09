@@ -808,6 +808,77 @@ def test_hindsight_config_status_hides_keys_and_reads_local_config(monkeypatch, 
     assert "llm-secret" not in dumped
 
 
+def test_provider_alias_shows_wrapped_provider_view(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: wrapped-hindsight\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n"
+        "      wrapped-hindsight: hindsight\n",
+        encoding="utf-8",
+    )
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    assert module._memory_provider(config) == "hindsight"
+    assert module._hindsight_payload(mode="status")["provider_configured"] is True
+    assert module._honcho_config_payload(config)["provider_configured"] is False
+
+
+def test_provider_without_alias_keeps_its_own_name(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text("memory:\n  provider: wrapped-hindsight\n", encoding="utf-8")
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    assert module._memory_provider(config) == "wrapped-hindsight"
+    assert module._hindsight_payload(mode="status")["provider_configured"] is False
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        "      wrapped-hindsight: not-a-provider\n",
+        "      wrapped-hindsight: 42\n",
+        "      other-wrapper: hindsight\n",
+    ],
+    ids=["unknown-target", "non-string-target", "different-name"],
+)
+def test_provider_alias_ignores_invalid_or_unrelated_entries(monkeypatch, tmp_path, aliases):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: wrapped-hindsight\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n" + aliases,
+        encoding="utf-8",
+    )
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+
+    assert module._memory_provider(module._read_yaml(tmp_path / "config.yaml")) == "wrapped-hindsight"
+    assert module._hindsight_payload(mode="status")["provider_configured"] is False
+
+
+def test_provider_alias_does_not_change_reported_memory_provider(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: wrapped-hindsight\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n"
+        "      wrapped-hindsight: hindsight\n",
+        encoding="utf-8",
+    )
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    assert module._dig(config, "memory", "provider") == "wrapped-hindsight"
+
+
 def test_hindsight_uses_daemon_url_for_split_host_without_managing_local_daemon(monkeypatch, tmp_path):
     (tmp_path / "config.yaml").write_text("memory:\n  provider: hindsight\n", encoding="utf-8")
     cfg_path = tmp_path / "hindsight" / "config.json"

@@ -371,6 +371,19 @@ The plugin performs query-only provider calls:
 
 It does not expose `mnemosyne_remember`, `mnemosyne_sleep`, `mnemosyne_update`, `mnemosyne_forget`, `mnemosyne_import`, or any other write/maintenance tool.
 
+## Wrapped memory providers
+
+If `memory.provider` names a provider that wraps one of the supported providers (for example, a filtering or redacting wrapper that registers under its own name), map it to the provider it wraps so its view is shown:
+
+```yaml
+plugins:
+  hermes-memory-ui:
+    provider_aliases:
+      my-wrapped-hindsight: hindsight
+```
+
+Only this plugin reads `provider_aliases`; Hermes still loads the provider named in `memory.provider`. The target must be one of `holographic`, `mem0`, `honcho`, `mnemosyne`, `hindsight` or `byterover`; other entries are ignored. The views read the wrapped provider's configuration and data directly, so filters applied by the wrapper are not applied to what the dashboard shows.
+
 ## Hindsight configuration
 
 Hindsight support uses the active Hermes `hindsight` memory provider, whether installed from the catalog or bundled by an older host. The plugin reads configuration from the active Hermes profile:
