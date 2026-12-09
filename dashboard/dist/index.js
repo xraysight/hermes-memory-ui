@@ -392,7 +392,7 @@
         ),
         e("div", { className: "memory-ui-badges" },
           e(Badge, { tone: data.exists ? "outline" : "secondary" }, data.exists ? "db found" : "db missing"),
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active")
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active")
         )
       ),
       e("div", { className: "memory-ui-grid-4" },
@@ -493,7 +493,7 @@
           e("p", null, "Read-only view of Mem0 Platform memories scoped by the configured user_id.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active"),
           e(Badge, { tone: "outline" }, "api mode"),
           e(Badge, { tone: data.api_key_present ? "outline" : "secondary" }, data.api_key_present ? "api key present" : "no api key")
         )
@@ -621,7 +621,7 @@
           e("p", null, "Read-only view of Honcho workspace, peers, cards, representations, conclusions, and context search.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active"),
           e(Badge, { tone: data.api_key_present ? "outline" : "secondary" }, data.api_key_present ? "api key present" : "no api key"),
           e(Badge, { tone: data.base_url_present ? "outline" : "secondary" }, data.base_url_present ? "base URL" : "cloud/default"),
           e(Badge, { tone: "outline" }, data.recall_mode || "hybrid")
@@ -740,7 +740,7 @@
           e("p", null, "Read-only ByteRover memory search and explicit query results via brv CLI.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "configured provider" : "provider not configured"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "configured provider") : "provider not configured"),
           e(Badge, { tone: data.brv_available ? "outline" : "secondary" }, data.brv_available ? "brv found" : "brv missing"),
           e(Badge, { tone: data.project_exists ? "outline" : "secondary" }, data.project_exists ? "project set" : data.project_root ? "project path not found" : "project not configured")
         )
@@ -878,7 +878,7 @@
           e("p", null, "Read-only view of Hindsight config and bank contents, plus explicit recall/reflect. No retain/write calls are exposed.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active"),
           e(Badge, { tone: "outline" }, data.mode || "cloud"),
           e(Badge, { tone: data.api_key_present ? "outline" : "secondary" }, data.api_key_present ? "api key present" : "no api key"),
           e(Badge, { tone: data.llm_key_present ? "outline" : "secondary" }, data.llm_key_present ? "LLM key present" : "no LLM key")
@@ -1020,7 +1020,7 @@
           e("p", null, "Read-only view of the local Mnemosyne SQLite store, plus explicit recall and injected-context preview.")
         ),
         e("div", { className: "memory-ui-badges" },
-          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? "active provider" : "not active"),
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active"),
           e(Badge, { tone: data.db_exists ? "outline" : "secondary" }, data.db_exists ? "db found" : "db missing"),
           e(Badge, { tone: "outline" }, data.auto_sleep_enabled ? "sleep on" : "sleep off")
         )

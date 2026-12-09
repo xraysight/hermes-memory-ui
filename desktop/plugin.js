@@ -131,6 +131,7 @@ const bundles = {
     overview: 'Overview',
     totalEntries: 'Built-in entries',
     activeProviders: 'Active providers',
+    shownVia: 'shown via',
     holographicFacts: 'Holographic facts',
     lastSnapshot: 'Snapshot updated',
     entries: 'Entries',
@@ -231,6 +232,7 @@ const bundles = {
     overview: '概览',
     totalEntries: '内置条目',
     activeProviders: '启用的记忆提供方',
+    shownVia: '经由',
     holographicFacts: 'Holographic 事实',
     lastSnapshot: '快照更新时间',
     entries: '条目',
@@ -331,6 +333,7 @@ const bundles = {
     overview: 'Przegląd',
     totalEntries: 'Wbudowane wpisy',
     activeProviders: 'Aktywne źródła',
+    shownVia: 'przez',
     holographicFacts: 'Fakty Holographic',
     lastSnapshot: 'Aktualizacja widoku',
     entries: 'Wpisy',
@@ -479,6 +482,19 @@ export function createMemoryApi(ctx) {
 
 export function visibleProviderKeys(snapshot) {
   return PROVIDER_KEYS.filter(key => snapshot?.[key]?.provider_configured === true)
+}
+
+// A view shown through plugins.hermes-memory-ui.provider_aliases is not the
+// active provider: the configured wrapper is. Name the wrapper instead.
+export function configuredLabel(data, t) {
+  const via = data?.provider_mapped_from
+  return typeof via === 'string' && via ? `${t('shownVia')} ${via}` : t('configured')
+}
+
+export function providerViewLabel(provider, data, t) {
+  const via = data?.provider_mapped_from
+  const name = providerName(provider)
+  return typeof via === 'string' && via ? `${name} (${t('shownVia')} ${via})` : name
 }
 
 function messageFor(error) {
@@ -784,7 +800,7 @@ function Hero({ snapshot, providers, t }) {
             className: 'flex flex-wrap gap-1.5',
             children: providers.map(provider => jsx(Badge, {
               variant: 'muted',
-              children: providerName(provider)
+              children: providerViewLabel(provider, snapshot?.[provider], t)
             }, provider))
           }) : null
         ]
@@ -792,7 +808,7 @@ function Hero({ snapshot, providers, t }) {
       jsx(MetricGrid, {
         children: [
           jsx(StatCard, { label: t('totalEntries'), value: builtinEntries, hint: 'MEMORY.md + USER.md' }, 'entries'),
-          jsx(StatCard, { label: t('activeProviders'), value: providers.length, hint: providers.map(providerName).join(' · ') || t('noProviders') }, 'providers'),
+          jsx(StatCard, { label: t('activeProviders'), value: providers.length, hint: providers.map(provider => providerViewLabel(provider, snapshot?.[provider], t)).join(' · ') || t('noProviders') }, 'providers'),
           jsx(StatCard, {
             label: t('holographicFacts'),
             value: finite(snapshot?.holographic?.total_facts),
@@ -1127,7 +1143,7 @@ function HolographicProvider({ data, t }) {
         aside: jsxs('div', {
           className: 'flex flex-wrap gap-1.5',
           children: [
-            jsx(Badge, { variant: 'outline', children: t('configured') }),
+            jsx(Badge, { variant: 'outline', children: configuredLabel(data, t) }),
             jsx(Badge, {
               variant: data?.exists === false ? 'muted' : 'outline',
               children: data?.exists === false ? t('unavailable') : t('available')
@@ -1237,7 +1253,7 @@ function ProviderShell({ data, name, stats, statusRows, path, children, actions,
             aside: jsxs('div', {
               className: 'flex flex-wrap gap-1.5',
               children: [
-                jsx(Badge, { variant: 'outline', children: t('configured') }),
+                jsx(Badge, { variant: 'outline', children: configuredLabel(data, t) }),
                 data?.error ? jsx(Badge, { variant: 'muted', children: t('unavailable') }) : null
               ]
             })
@@ -1691,7 +1707,7 @@ function ByteRoverProvider({ data, api, t }) {
 }
 
 function GenericProvider({ provider, data, t }) {
-  const ignored = new Set(['id', 'label', 'provider_configured', 'mode', 'error', 'generated_at'])
+  const ignored = new Set(['id', 'label', 'provider_configured', 'provider_mapped_from', 'mode', 'error', 'generated_at'])
   const rows = Object.entries(data || {})
     .filter(([key, value]) => !ignored.has(key) && !Array.isArray(value) && (typeof value !== 'object' || value === null))
     .slice(0, 12)
