@@ -74,7 +74,7 @@ Byterover memory view:
 - For Desktop: [Hermes Desktop Plugin SDK](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk).
 - Optional: external memory provider enabled.
 
-The built-in memory view works always, while external memory provider sections are shown only when configured.
+The built-in memory view works always, while an external memory provider section is shown only when `memory.provider` names that provider, or names a wrapper mapped to it with [`provider_aliases`](#wrapped-memory-providers). Below, "selected" means either case.
 
 ## Dashboard and Desktop delivery
 
@@ -190,12 +190,12 @@ Top summary:
 - built-in entry count
 - active Hermes home
 - snapshot generation time
-- holographic total fact count only when `memory.provider` is currently `holographic`
-- Mem0 memory count only when `memory.provider` is currently `mem0`
-- Honcho peer-card fact count only when `memory.provider` is currently `honcho`
-- Mnemosyne episode count only when `memory.provider` is currently `mnemosyne`
-- Hindsight bank/status only when `memory.provider` is currently `hindsight`
-- ByteRover registered location count only when `memory.provider` is currently `byterover`
+- holographic total fact count only when the `holographic` view is selected
+- Mem0 memory count only when the `mem0` view is selected
+- Honcho peer-card fact count only when the `honcho` view is selected
+- Mnemosyne episode count only when the `mnemosyne` view is selected
+- Hindsight bank/status only when the `hindsight` view is selected
+- ByteRover registered location count only when the `byterover` view is selected
 
 Built-in memory section:
 
@@ -215,10 +215,10 @@ Session search section:
 - results in the selected order (newest first by default) with snippets and short message context
 - no automatic search on page load and no memory writes
 
-Holographic memory section, displayed only when `memory.provider` is currently `holographic`:
+Holographic memory section, displayed only when the `holographic` view is selected:
 
 - DB existence
-- whether `memory.provider` is currently `holographic`
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - total facts
 - facts shown after filters
 - entity count
@@ -226,16 +226,16 @@ Holographic memory section, displayed only when `memory.provider` is currently `
 - filters for search, category, min trust, and limit; click `Apply / refresh` to run them
 - fact cards with category, trust score, counters, content, tags, timestamps
 
-Mem0 memory section, displayed when `memory.provider` is currently `mem0`:
+Mem0 memory section, displayed when the `mem0` view is selected:
 
-- whether Mem0 is the active provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - whether an API key is present and configured `user_id` and `agent_id`
 - memories returned by `get_all()` or `search()` after clicking `Apply / refresh` button
 - memory cards with score, user/agent scope, content, timestamps, and metadata
 
-Honcho memory section, displayed when `memory.provider` is currently `honcho`:
+Honcho memory section, displayed when the `honcho` view is selected:
 
-- whether Honcho is the active provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - resolved host, workspace, user peer, AI peer, recall mode, and session strategy
 - whether an API key or self-hosted/base URL is configured, without exposing secrets
 - user and AI peer cards
@@ -243,9 +243,9 @@ Honcho memory section, displayed when `memory.provider` is currently `honcho`:
 - conclusions returned for user and AI peers
 - context search after clicking `Apply / refresh` button
 
-Mnemosyne memory section, displayed when `memory.provider` is currently `mnemosyne`:
+Mnemosyne memory section, displayed when the `mnemosyne` view is selected:
 
-- whether Mnemosyne is the active provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - local data directory and SQLite DB path
 - table counts for episodic memory, Memoria facts/instructions/preferences/timelines, gists, triples, and vector row indexes
 - memory and fact cards from the local SQLite store, with search and limit filters
@@ -253,9 +253,9 @@ Mnemosyne memory section, displayed when `memory.provider` is currently `mnemosy
 - explicit `Preview inject` button for the exact prefetch/auto-inject context returned by the provider
 - no remember/sleep/update/forget/import/export endpoint
 
-Hindsight memory section, displayed when `memory.provider` is currently `hindsight`:
+Hindsight memory section, displayed when the `hindsight` view is selected:
 
-- whether Hindsight is the active provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - resolved mode, bank, budget, memory mode, and auto-retain/auto-recall flags
 - whether API/LLM keys are present, without exposing secrets
 - explicit `Recall` query button for ranked memory retrieval
@@ -263,9 +263,9 @@ Hindsight memory section, displayed when `memory.provider` is currently `hindsig
 - automatically displayed Hindsight contents with a manual reload action for extracted memory units plus retained source documents
 - no retain/write endpoint
 
-ByteRover memory section, displayed when `memory.provider` is currently `byterover`:
+ByteRover memory section, displayed when the `byterover` view is selected:
 
-- whether ByteRover is the configured provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - whether the `brv` CLI is available
 - configured project root and optional search scope
 - registered ByteRover locations
@@ -370,6 +370,25 @@ The plugin performs query-only provider calls:
 - `provider.prefetch(...)` for injected-context preview
 
 It does not expose `mnemosyne_remember`, `mnemosyne_sleep`, `mnemosyne_update`, `mnemosyne_forget`, `mnemosyne_import`, or any other write/maintenance tool.
+
+## Wrapped memory providers
+
+If `memory.provider` names a provider that wraps one of the supported providers (for example, a filtering or redacting wrapper that registers under its own name), map it to the provider it wraps so its view is shown:
+
+```yaml
+plugins:
+  hermes-memory-ui:
+    provider_aliases:
+      my-wrapped-hindsight: hindsight
+```
+
+Only this plugin reads `provider_aliases`; Hermes still loads the provider named in `memory.provider`, and `/status` still reports that name as `memory_provider`. The target must be one of `holographic`, `mem0`, `honcho`, `mnemosyne`, `hindsight` or `byterover`; other entries are ignored. A supported provider name always shows its own view, so an alias whose key is a supported name (for example `mem0: hindsight`) is ignored.
+
+The mapped view is a view of the wrapped provider, not of the active provider:
+
+- It reads the wrapped provider's configuration and data directly, so filters, redaction, or other changes the wrapper applies are not applied to what the plugin shows.
+- The UI labels it "shown via `<wrapper>`" rather than as the active provider. `/snapshot` and `/status` mark it with `provider_configured: true` and set `provider_mapped_from` to the wrapper name (`null` when no alias was used).
+- For Hindsight, opening the view automatically fetches bank contents, and in `local_embedded` mode a refused loopback connection can start the local daemon (see [Hindsight configuration](#hindsight-configuration)). This happens even though Hermes loads the wrapper rather than Hindsight.
 
 ## Hindsight configuration
 

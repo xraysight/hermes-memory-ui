@@ -154,6 +154,8 @@ const buildProviderOperationOptions = module.namespace.buildProviderOperationOpt
 const normalizeSnapshotFilters = module.namespace.normalizeSnapshotFilters
 const queryControlConfig = module.namespace.QUERY_CONTROL_CONFIG
 const visibleProviderKeys = module.namespace.visibleProviderKeys
+const providerViewLabel = module.namespace.providerViewLabel
+const configuredLabel = module.namespace.configuredLabel
 if (
   typeof createMemoryApi !== 'function' ||
   typeof buildProviderOperationOptions !== 'function' ||
@@ -184,6 +186,14 @@ const visibleProviders = visibleProviderKeys({
   hindsight: { provider_configured: true },
   byterover: { provider_configured: false }
 })
+const labelT = key => ({ shownVia: 'shown via', configured: 'Configured' })[key]
+assert.equal(providerViewLabel('hindsight', { provider_configured: true, provider_mapped_from: null }, labelT), 'Hindsight')
+assert.equal(
+  providerViewLabel('hindsight', { provider_configured: true, provider_mapped_from: 'guarded-hindsight' }, labelT),
+  'Hindsight (shown via guarded-hindsight)'
+)
+assert.equal(configuredLabel({ provider_configured: true }, labelT), 'Configured')
+assert.equal(configuredLabel({ provider_configured: true, provider_mapped_from: 'guarded-hindsight' }, labelT), 'shown via guarded-hindsight')
 const normalizedFilters = normalizeSnapshotFilters({
   category: '  project  ',
   limit: 9999,
