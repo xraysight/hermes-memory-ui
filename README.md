@@ -262,7 +262,7 @@ Hindsight memory section, displayed when the `hindsight` view is selected:
 - whether API/LLM keys are present, without exposing secrets
 - explicit `Recall` query button for ranked memory retrieval
 - explicit `Reflect` query button for synthesis over memories
-- automatically displayed Hindsight contents with a manual reload action for extracted memory units plus retained source documents
+- automatically displayed Hindsight contents with a manual reload action for extracted memory units plus retained source documents; documents list their metadata only and load their full text when expanded
 - no retain/write endpoint
 
 ByteRover memory section, displayed when the `byterover` view is selected:
@@ -421,7 +421,8 @@ Recall and reflect resolve Hermes' installed Hindsight provider through the host
 - `client.arecall(...)` for explicit recall
 - `client.areflect(...)` for explicit reflection
 - `Hindsight(...).memory.list_memories(...)` for visible memory units
-- `Hindsight(...).documents.list_documents(...)` and `get_document(...)` for retained source documents
+- `Hindsight(...).documents.list_documents(...)` for retained source document metadata, including server-side search
+- `Hindsight(...).documents.get_document(...)` for the full text of one document, only when its row is expanded
 - `Hindsight(...).banks.get_agent_stats(...)` for bank counts/status
 
 Recall and reflect show only native Hindsight results. Retained source documents are displayed separately in the contents view; they are not used as a fallback for recall or reflect.

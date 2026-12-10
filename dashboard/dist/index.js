@@ -814,13 +814,51 @@
     const result = props.result;
     const metadata = result.metadata && Object.keys(result.metadata).length ? JSON.stringify(result.metadata) : "";
     const typeLabel = result.display_type || result.type;
+    // Source documents arrive metadata-only; their full text (often a whole
+    // conversation) is fetched only when the row is expanded.
+    const isDocument = result.type === "document" && result.text_loaded === false;
+    const [fullText, setFullText] = useState(null);
+    const [expanded, setExpanded] = useState(false);
+    const [textLoading, setTextLoading] = useState(false);
+    const [textError, setTextError] = useState(null);
+
+    function toggleFullText() {
+      if (expanded) {
+        setExpanded(false);
+        return;
+      }
+      setExpanded(true);
+      if (fullText !== null || textLoading) return;
+      const p = new URLSearchParams();
+      p.set("document_id", String(result.id));
+      setTextLoading(true);
+      setTextError(null);
+      fetchPluginJSON("/api/plugins/hermes-memory-ui/hindsight/document?" + p.toString())
+        .then(publishFresh(function (payload) {
+          if (payload && payload.error) setTextError(payload.error);
+          else setFullText(payload && payload.document ? payload.document.text || "" : "");
+        }))
+        .catch(function (err) { setTextError(err && err.message ? err.message : String(err)); })
+        .finally(function () { setTextLoading(false); });
+    }
+
+    const meta = result.metadata || {};
+    const docSummary = isDocument ? [
+      meta.text_length !== null && meta.text_length !== undefined ? Number(meta.text_length).toLocaleString() + " chars" : null,
+      meta.memory_unit_count !== null && meta.memory_unit_count !== undefined ? meta.memory_unit_count + " memory units" : null,
+      meta.updated_at || meta.created_at ? "updated " + fmtTime(meta.updated_at || meta.created_at) : null
+    ].filter(Boolean).join(" · ") : "";
     return e("div", { className: "memory-ui-fact" },
       e("div", { className: "memory-ui-fact-top" },
         e("div", { className: "memory-ui-fact-id" }, "#" + result.id),
         result.score !== null && result.score !== undefined ? e(Badge, { tone: "outline" }, "score " + Number(result.score).toFixed(3)) : null,
-        typeLabel ? e(Badge, { tone: "outline" }, String(typeLabel).toUpperCase()) : null
+        typeLabel ? e(Badge, { tone: "outline" }, String(typeLabel).toUpperCase()) : null,
+        isDocument && meta.matched_fields && meta.matched_fields.indexOf("original_text") !== -1 ? e(Badge, { tone: "outline" }, "matched in text") : null
       ),
-      e("div", { className: "memory-ui-fact-content" }, result.text || ""),
+      isDocument ? e("div", { className: "memory-ui-muted" }, docSummary || "Source document") : e("div", { className: "memory-ui-fact-content" }, result.text || ""),
+      isDocument ? e(Button, { onClick: toggleFullText, className: "memory-ui-refresh", disabled: textLoading }, textLoading ? "Loading..." : (expanded ? "Hide full text" : "Show full text")) : null,
+      isDocument && textError ? e(ErrorBox, { error: textError }) : null,
+      isDocument && expanded && fullText !== null ? e("div", { className: "memory-ui-fact-content memory-ui-document-text" }, fullText) : null,
       metadata ? e("div", { className: "memory-ui-tags" }, "metadata: ", metadata) : null
     );
   }
@@ -939,7 +977,7 @@
         ),
         contentsLoading && !contentsData ? e(EmptyState, null, "Loading Hindsight contents...") : null,
         !contentsLoading && contentsData && contentItems.length
-          ? contentItems.map(function (result, index) { return e(HindsightResultRow, { key: "hindsight-content-" + index, result: result }); })
+          ? contentItems.map(function (result, index) { return e(HindsightResultRow, { key: "hindsight-content-" + result.display_type + "-" + result.id, result: result }); })
           : null,
         !contentsLoading && contentsData && !contentItems.length ? e(EmptyState, null, "No Hindsight contents returned.") : null,
         !contentsLoading && !contentsData ? e(EmptyState, null, "Contents not loaded yet.") : null

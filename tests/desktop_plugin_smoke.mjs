@@ -172,6 +172,7 @@ await api.getSnapshot({ limit: 25, minTrust: 0.3, category: 'project', search: '
 await api.searchSessions({ query: 'memory search', limit: 3, sort: 'newest', source: 'telegram' })
 await api.queryByteRover('what changed?', 60)
 await api.getHindsightContents({ search: 'dashboard', limit: 50 })
+await api.getHindsightDocument('chat/7')
 await api.recallHindsight('remember dashboard', 50)
 await api.reflectHindsight('summarize dashboard')
 await api.getMnemosyneContents({ search: 'dashboard', limit: 100 })

@@ -1436,10 +1436,105 @@ def test_hindsight_contents_lists_client_memories_and_documents(monkeypatch, tmp
     assert payload["memory_count"] == 1
     assert payload["document_count"] == 1
     assert payload["memories"][0]["text"] == "Hindsight dashboard memory"
-    assert payload["documents"][0]["text"] == "Dashboard source document"
+    doc = payload["documents"][0]
+    assert doc["id"] == "d1"
+    assert doc["text"] == ""
+    assert doc["text_loaded"] is False
+    assert doc["metadata"]["text_length"] == 32
     assert any(call[0] == "list_memories" for call in calls)
     assert any(call[0] == "list_documents" for call in calls)
+    assert not any(call[0] == "get_document" for call in calls)
     assert not any("/v1/default" in str(call) for call in calls)
+
+
+def install_fake_hindsight_documents(monkeypatch, tmp_path, calls, items, full_text):
+    (tmp_path / "config.yaml").write_text("memory:\n  provider: hindsight\n", encoding="utf-8")
+    cfg_path = tmp_path / "hindsight" / "config.json"
+    cfg_path.parent.mkdir()
+    cfg_path.write_text(json.dumps({"mode": "local_external", "api_url": "http://127.0.0.1:8888", "bank_id": "demo-bank"}), encoding="utf-8")
+
+    class FakeApi:
+        async def get_agent_stats(self, **kwargs):
+            return types.SimpleNamespace(total_nodes=0, total_documents=len(items))
+
+        async def list_memories(self, **kwargs):
+            return types.SimpleNamespace(items=[], total=0)
+
+        async def list_documents(self, **kwargs):
+            calls.append(("list_documents", kwargs))
+            return types.SimpleNamespace(items=items, total=len(items))
+
+        async def get_document(self, **kwargs):
+            calls.append(("get_document", kwargs))
+            return types.SimpleNamespace(id=kwargs["document_id"], original_text=full_text, memory_unit_count=2, tags=["chat"])
+
+    class FakeHindsight:
+        def __init__(self, base_url, api_key=None, timeout=300.0, user_agent=None):
+            self.banks = self.memory = self.documents = FakeApi()
+
+        async def aclose(self):
+            pass
+
+    fake_client = types.ModuleType("hindsight_client")
+    fake_client.Hindsight = FakeHindsight
+    monkeypatch.setitem(sys.modules, "hindsight_client", fake_client)
+    return load_plugin_api(monkeypatch, tmp_path)
+
+
+def test_hindsight_contents_never_fetches_full_document_text(monkeypatch, tmp_path):
+    calls = []
+    items = [
+        types.SimpleNamespace(id=f"chat-{n}", text_length=50_000, memory_unit_count=3, tags=["chat"], matched_fields=None)
+        for n in range(30)
+    ]
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, items, "x" * 50_000)
+
+    payload = module._hindsight_contents_payload(limit=25)
+
+    assert payload["document_count"] == 25
+    assert payload["total_documents"] == 30
+    assert [call[0] for call in calls] == ["list_documents"]
+    assert calls[0][1]["limit"] == 25
+    assert calls[0][1]["q"] is None
+    assert len(json.dumps(payload)) < 20_000
+    assert all(doc["text"] == "" and doc["metadata"]["text_length"] == 50_000 for doc in payload["documents"])
+
+
+def test_hindsight_contents_search_is_delegated_to_server_text_match(monkeypatch, tmp_path):
+    calls = []
+    items = [types.SimpleNamespace(id="chat-7", text_length=90_000, memory_unit_count=1, tags=[], matched_fields=["original_text"])]
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, items, "needle deep inside")
+
+    payload = module._hindsight_contents_payload(limit=10, search="needle")
+
+    assert calls == [("list_documents", {"bank_id": "demo-bank", "q": "needle", "limit": 10, "offset": 0, "_request_timeout": calls[0][1]["_request_timeout"]})]
+    assert [doc["id"] for doc in payload["documents"]] == ["chat-7"]
+    assert payload["documents"][0]["metadata"]["matched_fields"] == ["original_text"]
+
+
+def test_hindsight_document_payload_loads_full_text_for_one_document(monkeypatch, tmp_path):
+    calls = []
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, [], "full conversation " * 1000)
+
+    payload = module._hindsight_document_payload("chat/7")
+
+    assert [call[0] for call in calls] == ["get_document"]
+    assert calls[0][1]["document_id"] == "chat/7"
+    assert payload["document"]["id"] == "chat/7"
+    assert payload["document"]["text"] == "full conversation " * 1000
+    assert payload["document"]["text_loaded"] is True
+    assert payload["error"] is None
+
+
+def test_hindsight_document_payload_requires_an_id(monkeypatch, tmp_path):
+    calls = []
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, [], "")
+
+    payload = module._hindsight_document_payload("  ")
+
+    assert payload["document"] is None
+    assert "document_id" in payload["error"]
+    assert calls == []
 
 
 @pytest.mark.parametrize("transport_error", [
