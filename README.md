@@ -218,7 +218,7 @@ Session search section:
 Holographic memory section, displayed only when the `holographic` view is selected:
 
 - DB existence
-- whether the `holographic` view is selected
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - total facts
 - facts shown after filters
 - entity count
@@ -265,7 +265,7 @@ Hindsight memory section, displayed when the `hindsight` view is selected:
 
 ByteRover memory section, displayed when the `byterover` view is selected:
 
-- whether ByteRover is the configured provider
+- whether the view is selected, and the wrapper name when it is shown through an alias
 - whether the `brv` CLI is available
 - configured project root and optional search scope
 - registered ByteRover locations
