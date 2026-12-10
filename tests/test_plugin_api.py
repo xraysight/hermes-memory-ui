@@ -1526,6 +1526,35 @@ def test_hindsight_document_payload_loads_full_text_for_one_document(monkeypatch
     assert payload["error"] is None
 
 
+def test_hindsight_document_payload_parses_retained_conversations_into_messages(monkeypatch, tmp_path):
+    transcript = json.dumps([
+        {"role": "user", "content": "User: hello", "timestamp": "2026-12-10T23:02:02+11:00"},
+        {"role": "tool", "content": "Tool call: web_search(query=x)\\nTool call: skill_view(name=y)"},
+        {"role": "assistant", "content": "Assistant: line one\\nline two"},
+        "not a message",
+    ])
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, [], [], transcript)
+
+    document = module._hindsight_document_payload("chat-1")["document"]
+
+    assert document["text"] == transcript
+    assert document["messages"] == [
+        {"role": "user", "content": "User: hello", "timestamp": "2026-12-10T23:02:02+11:00"},
+        {"role": "tool", "content": "Tool call: web_search(query=x)\nTool call: skill_view(name=y)", "timestamp": None},
+        {"role": "assistant", "content": "Assistant: line one\nline two", "timestamp": None},
+    ]
+
+
+@pytest.mark.parametrize("text", ["plain prose document", '{"role": "user"}', "[1, 2]", "[]", "[{bad json"])
+def test_hindsight_document_payload_leaves_non_conversations_as_text(monkeypatch, tmp_path, text):
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, [], [], text)
+
+    document = module._hindsight_document_payload("doc-1")["document"]
+
+    assert document["text"] == text
+    assert document["messages"] == []
+
+
 def test_hindsight_document_payload_requires_an_id(monkeypatch, tmp_path):
     calls = []
     module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, [], "")

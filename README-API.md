@@ -209,7 +209,7 @@ Query parameters:
 
 - `document_id`: required document ID (passed as a query parameter because IDs may contain `/`)
 
-The response has the usual Hindsight status fields plus `document`, which has the same shape as a `/hindsight/contents` document with `text` filled in and `text_loaded: true`, or `null` with `error` set.
+The response has the usual Hindsight status fields plus `document`, which has the same shape as a `/hindsight/contents` document with `text` filled in and `text_loaded: true`, or `null` with `error` set. Hermes retains whole chats as a JSON list of `{role, content, timestamp}` messages; when the text parses that way, `messages` holds them (otherwise it is `[]`) so the UI can show a transcript instead of raw JSON.
 
 ```bash
 curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/hindsight/contents?search=dashboard&limit=25' | jq

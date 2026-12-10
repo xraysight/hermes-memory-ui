@@ -2013,6 +2013,34 @@ def _hindsight_client_call(cfg: Dict[str, Any], fn: Callable[[Any], Any]) -> Any
         raise
 
 
+def _hindsight_conversation_messages(text: str) -> List[Dict[str, Any]]:
+    """Parse a Hermes-retained conversation (a JSON list of role/content messages).
+
+    Hermes retains whole chats as one JSON array per document. Returns ``[]``
+    for anything else so the caller falls back to the raw text.
+    """
+    if not text.lstrip().startswith("["):
+        return []
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return []
+    messages: List[Dict[str, Any]] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
+            continue
+        content = entry["content"]
+        if "\n" not in content:
+            # Retained content often carries literal backslash-n sequences.
+            content = content.replace("\\n", "\n")
+        messages.append({
+            "role": str(entry.get("role") or ""),
+            "content": content,
+            "timestamp": entry.get("timestamp"),
+        })
+    return messages
+
+
 def _normalize_hindsight_document(item: Any, index: int, *, full_text: bool = False) -> Dict[str, Any]:
     """Normalize a Hindsight document.
 
@@ -2034,6 +2062,7 @@ def _normalize_hindsight_document(item: Any, index: int, *, full_text: bool = Fa
         "id": attr("id") or attr("document_id") or str(index + 1),
         "text": str(text),
         "text_loaded": full_text,
+        "messages": _hindsight_conversation_messages(str(text)) if full_text else [],
         "type": "document",
         "score": None,
         "metadata": {

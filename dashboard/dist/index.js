@@ -818,6 +818,7 @@
     // conversation) is fetched only when the row is expanded.
     const isDocument = result.type === "document" && result.text_loaded === false;
     const [fullText, setFullText] = useState(null);
+    const [messages, setMessages] = useState([]);
     const [expanded, setExpanded] = useState(false);
     const [textLoading, setTextLoading] = useState(false);
     const [textError, setTextError] = useState(null);
@@ -836,7 +837,10 @@
       fetchPluginJSON("/api/plugins/hermes-memory-ui/hindsight/document?" + p.toString())
         .then(publishFresh(function (payload) {
           if (payload && payload.error) setTextError(payload.error);
-          else setFullText(payload && payload.document ? payload.document.text || "" : "");
+          else {
+            setMessages(payload && payload.document && payload.document.messages ? payload.document.messages : []);
+            setFullText(payload && payload.document ? payload.document.text || "" : "");
+          }
         }))
         .catch(function (err) { setTextError(err && err.message ? err.message : String(err)); })
         .finally(function () { setTextLoading(false); });
@@ -858,7 +862,16 @@
       isDocument ? e("div", { className: "memory-ui-muted" }, docSummary || "Source document") : e("div", { className: "memory-ui-fact-content" }, result.text || ""),
       isDocument ? e(Button, { onClick: toggleFullText, className: "memory-ui-refresh", disabled: textLoading }, textLoading ? "Loading..." : (expanded ? "Hide full text" : "Show full text")) : null,
       isDocument && textError ? e(ErrorBox, { error: textError }) : null,
-      isDocument && expanded && fullText !== null ? e("div", { className: "memory-ui-fact-content memory-ui-document-text" }, fullText) : null,
+      // Retained chats are JSON message lists; show them as a transcript.
+      isDocument && expanded && fullText !== null && messages.length
+        ? e("div", { className: "memory-ui-document-text memory-ui-transcript" }, messages.map(function (message, i) {
+          return e("div", { key: "message-" + i, className: "memory-ui-message" },
+            e("div", { className: "memory-ui-muted" }, (message.role || "message") + (message.timestamp ? " · " + fmtTime(message.timestamp) : "")),
+            e("div", { className: "memory-ui-fact-content" }, message.content)
+          );
+        }))
+        : null,
+      isDocument && expanded && fullText !== null && !messages.length ? e("div", { className: "memory-ui-fact-content memory-ui-document-text" }, fullText) : null,
       metadata ? e("div", { className: "memory-ui-tags" }, "metadata: ", metadata) : null
     );
   }

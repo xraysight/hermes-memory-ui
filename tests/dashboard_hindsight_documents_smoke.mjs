@@ -135,4 +135,29 @@ await flush()
 row = render(Row, documentRow.props)
 assert.ok(walk(row, node => node.props?.error === 'document not found'))
 
+// Retained chats are JSON message lists: expanded rows show a transcript, not raw JSON.
+reset()
+const chatProps = { result: { ...documentRow.props.result, id: 'chat/8' } }
+row = render(Row, chatProps)
+walk(row, node => node.type === 'Button').props.onClick()
+await flush()
+const rawJson = JSON.stringify([{ role: 'user', content: 'User: hi' }])
+requests[3].resolve({
+  document: {
+    id: 'chat/8', text: rawJson, text_loaded: true,
+    messages: [
+      { role: 'user', content: 'User: hi', timestamp: '2026-12-10T23:02:02+11:00' },
+      { role: 'assistant', content: 'Assistant: hello', timestamp: null }
+    ]
+  },
+  error: null
+})
+await flush()
+row = render(Row, chatProps)
+const transcript = walk(row, node => hasClass(node, 'memory-ui-transcript'))
+assert.ok(transcript, 'conversation documents render as a transcript')
+assert.equal(walkAll(row, node => hasClass(node, 'memory-ui-message')).length, 2)
+assert.deepEqual(walkAll(row, node => hasClass(node, 'memory-ui-fact-content')).map(node => node.props.children[0]), ['User: hi', 'Assistant: hello'])
+assert.ok(!walkAll(row, node => String(node.props?.children?.[0] ?? '').startsWith('[{')).length, 'raw JSON must not be shown')
+
 console.log('Dashboard Hindsight document previews: ok')

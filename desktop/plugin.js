@@ -1238,9 +1238,21 @@ function MemoryItemCard({ item, index, t, kind, loadDocument }) {
               expanded && documentText.data?.error ? jsx(ErrorNotice, { error: documentText.data.error, t }) : null,
               expanded && documentText.data?.document
                 ? jsx('div', {
-                  className: 'max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-md border p-2 text-sm leading-relaxed',
+                  className: 'max-h-96 space-y-2 overflow-y-auto whitespace-pre-wrap break-words rounded-md border p-2 text-sm leading-relaxed',
                   style: BORDER,
-                  children: String(documentText.data.document.text ?? '')
+                  // Retained chats are JSON message lists; show them as a transcript.
+                  children: list(documentText.data.document.messages).length
+                    ? list(documentText.data.document.messages).map((message, i) => jsxs('div', {
+                      children: [
+                        jsx('div', {
+                          className: 'text-xs',
+                          style: MUTED,
+                          children: `${message.role || 'message'}${message.timestamp ? ` · ${formatTime(message.timestamp, t)}` : ''}`
+                        }),
+                        jsx('div', { children: String(message.content ?? '') })
+                      ]
+                    }, i))
+                    : String(documentText.data.document.text ?? '')
                 })
                 : null
             ]
