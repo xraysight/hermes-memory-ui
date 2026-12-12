@@ -126,7 +126,7 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
     }
 
     paths = result["restPaths"]
-    assert len(paths) == 10
+    assert len(paths) == 11
     assert all(path.startswith("/") for path in paths)
     assert all(not path.startswith("/api/") for path in paths)
     assert [path.split("?", 1)[0] for path in paths] == [
@@ -135,6 +135,7 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
         "/session-search",
         "/byterover/query",
         "/hindsight/contents",
+        "/hindsight/document",
         "/hindsight/recall",
         "/hindsight/reflect",
         "/mnemosyne/contents",
@@ -160,20 +161,22 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
     }
     assert queries[3] == {"query": ["what changed?"], "timeout": ["60"]}
     assert queries[4] == {"limit": ["50"], "search": ["dashboard"]}
-    assert queries[5] == {"limit": ["50"], "query": ["remember dashboard"]}
-    assert queries[6] == {"query": ["summarize dashboard"]}
-    assert queries[7] == {"limit": ["100"], "search": ["dashboard"]}
-    assert queries[8] == {
+    assert queries[5] == {"document_id": ["chat/7"]}
+    assert queries[6] == {"limit": ["50"], "query": ["remember dashboard"]}
+    assert queries[7] == {"query": ["summarize dashboard"]}
+    assert queries[8] == {"limit": ["100"], "search": ["dashboard"]}
+    assert queries[9] == {
         "limit": ["100"],
         "query": ["remember dashboard"],
         "temporal_weight": ["0.8"],
     }
-    assert queries[9] == {"query": ["inject dashboard"]}
+    assert queries[10] == {"query": ["inject dashboard"]}
     assert result["restTimeouts"] == [
         120_000,
         120_000,
         60_000,
         70_000,
+        120_000,
         120_000,
         120_000,
         180_000,

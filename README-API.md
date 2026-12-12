@@ -194,13 +194,26 @@ Returns Hindsight provider status/config only. It does not run recall, reflect, 
 
 Lists Hindsight memory units and retained source documents through the official `hindsight_client` SDK. It does not mutate memory. For a local embedded loopback transport failure, it may start the daemon and retry once. The UI loads it for the Hindsight section and also provides a manual `Refresh contents` action.
 
+Documents are returned as metadata only: `text` is empty, `text_loaded` is `false`, and `metadata` carries `text_length`, `memory_unit_count`, timestamps, tags, and `matched_fields`. Retained conversations can be very large, so the full text is not fetched here; use `/hindsight/document` when a document is expanded.
+
 Query parameters:
 
-- `search`: optional text filter applied to memory/document text, IDs, tags, and metadata
+- `search`: optional text filter. Memory units are filtered by the Hindsight `list_memories` search. Documents are filtered by the server's `list_documents` search, which matches document IDs and, on Hindsight 1.1 or newer, the full document text (not just a preview). `metadata.matched_fields` reports what matched. Older servers match document IDs only.
 - `limit`: optional, defaults to 25, capped at 100
+
+### GET `/hindsight/document`
+
+Loads the full text of one retained source document through `get_document`. It does not mutate memory. The UI calls it only when a document row is expanded.
+
+Query parameters:
+
+- `document_id`: required document ID (passed as a query parameter because IDs may contain `/`)
+
+The response has the usual Hindsight status fields plus `document`, which has the same shape as a `/hindsight/contents` document with `text` filled in and `text_loaded: true`, or `null` with `error` set. Hermes retains whole chats as a JSON list of `{role, content, timestamp}` messages; when the text parses that way, `messages` holds them (otherwise it is `[]`) so the UI can show a transcript instead of raw JSON.
 
 ```bash
 curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/hindsight/contents?search=dashboard&limit=25' | jq
+curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/hindsight/document?document_id=my-session' | jq
 ```
 
 ### GET `/hindsight/recall`

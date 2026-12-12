@@ -10,6 +10,7 @@ const source = await fs.readFile(pluginPath, 'utf8')
 const navigations = []
 let queryHook = () => ({ data: null, isLoading: false, error: null, refetch: () => {} })
 let stateHook = initial => [initial, () => {}]
+let mutationHook = () => ({ mutate: () => {}, isPending: false, error: null })
 let activeConnection = 'gateway-a'
 let activeHostProfile = 'default'
 const sdkValues = {
@@ -45,7 +46,7 @@ const sdkValues = {
     notifyError: () => {}
   },
   icons: {},
-  useMutation: () => ({ mutate: () => {}, isPending: false, error: null }),
+  useMutation: options => mutationHook(options),
   usePluginI18n: () => (key => key),
   useQuery: options => queryHook(options),
   useValue: atom => atom.get(),
@@ -172,6 +173,7 @@ await api.getSnapshot({ limit: 25, minTrust: 0.3, category: 'project', search: '
 await api.searchSessions({ query: 'memory search', limit: 3, sort: 'newest', source: 'telegram' })
 await api.queryByteRover('what changed?', 60)
 await api.getHindsightContents({ search: 'dashboard', limit: 50 })
+await api.getHindsightDocument('chat/7')
 await api.recallHindsight('remember dashboard', 50)
 await api.reflectHindsight('summarize dashboard')
 await api.getMnemosyneContents({ search: 'dashboard', limit: 100 })
@@ -504,8 +506,34 @@ const connectionScopeChecks = {
   unresolvedConnectionsBlocked: true
 }
 
+// A lazy Hindsight document that came back as HTTP 200 with an error and no
+// document must be retried when the row is reopened; loaded text is reused.
+const MemoryItemCard = module.namespace.MemoryItemCard
+assert.equal(typeof MemoryItemCard, 'function')
+const lazyItem = { id: 'chat/7', type: 'document', text_loaded: false, metadata: { text_length: 10 } }
+function reopenDocument(mutationData) {
+  let mutateCalls = 0
+  let expanded = false
+  stateHook = () => [expanded, value => { expanded = value }]
+  mutationHook = () => ({ data: mutationData, mutate: () => { mutateCalls++ }, isPending: false, error: null })
+  const render = () => expand(MemoryItemCard({ item: lazyItem, index: 0, t: key => key, kind: 'result', loadDocument: async () => ({}) }))
+  const toggle = () => find(render(), node => node.type === sdkValues.Button && node.props.variant === 'outline').props.onClick()
+  toggle() // open
+  toggle() // close
+  toggle() // reopen
+  return mutateCalls
+}
+assert.equal(reopenDocument(undefined), 2, 'nothing loaded yet: every open loads')
+assert.equal(reopenDocument({ document: null, error: 'document not found' }), 2, 'HTTP 200 error without a document must retry on reopen')
+assert.equal(reopenDocument({ document: { id: 'chat/7', text: 'full' }, error: null }), 0, 'a loaded document is reused')
+for (const locale of ['en', 'zh', 'pl']) {
+  assert.ok(localeBundles?.[locale]?.documentSearchNote?.includes('1.1'), `missing documentSearchNote in ${locale}`)
+}
+const documentRetryChecks = { errorResponseRetried: true, loadedDocumentReused: true }
+
 process.stdout.write(JSON.stringify({
   builtinProfileChecks,
+  documentRetryChecks,
   connectionScopeChecks,
   defaultFilters,
   i18nLocales: Object.keys(localeBundles ?? {}).sort(),

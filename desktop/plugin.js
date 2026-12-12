@@ -112,6 +112,7 @@ const bundles = {
     query: 'Query',
     queryContentFilter: 'Query / content filter',
     queryContentPlaceholder: 'ask or filter provider memory…',
+    documentSearchNote: 'Searching document text needs Hindsight server 1.1 or newer. Document search no longer matches tags or metadata.',
     queryHint: 'Operations run only when you choose an action.',
     temporalWeight: 'Temporal weight',
     loadContents: 'Load contents',
@@ -173,6 +174,9 @@ const bundles = {
     allSources: 'All sources',
     entryCount: count => `${count} ${count === 1 ? 'entry' : 'entries'}`,
     itemCount: count => `${count} ${count === 1 ? 'item' : 'items'}`,
+    showFullText: 'Show full text',
+    hideFullText: 'Hide full text',
+    textLength: count => `${count.toLocaleString()} characters`,
     storeNumber: number => `Store ${number}`,
     charsUsed: (used, maximum) => `${used} / ${maximum} characters`,
     percentUsed: value => `${value}% used`,
@@ -213,6 +217,7 @@ const bundles = {
     query: '查询',
     queryContentFilter: '查询 / 内容筛选',
     queryContentPlaceholder: '向记忆提供方提问或筛选…',
+    documentSearchNote: '搜索文档正文需要 Hindsight 服务器 1.1 或更高版本。文档搜索不再匹配标签或元数据。',
     queryHint: '仅在主动操作时执行。',
     temporalWeight: '时间权重',
     loadContents: '加载内容',
@@ -274,6 +279,9 @@ const bundles = {
     allSources: '全部来源',
     entryCount: count => `${count} 条`,
     itemCount: count => `${count} 项`,
+    showFullText: '显示全文',
+    hideFullText: '隐藏全文',
+    textLength: count => `${count.toLocaleString()} 个字符`,
     storeNumber: number => `记忆库 ${number}`,
     charsUsed: (used, maximum) => `${used} / ${maximum} 字符`,
     percentUsed: value => `已用 ${value}%`,
@@ -314,6 +322,7 @@ const bundles = {
     query: 'Zapytanie',
     queryContentFilter: 'Zapytanie / filtr zawartości',
     queryContentPlaceholder: 'zapytaj lub filtruj pamięć źródła…',
+    documentSearchNote: 'Wyszukiwanie w treści dokumentów wymaga serwera Hindsight 1.1 lub nowszego. Wyszukiwanie dokumentów nie dopasowuje już tagów ani metadanych.',
     queryHint: 'Operacje uruchamiają się wyłącznie po wybraniu działania.',
     temporalWeight: 'Waga czasowa',
     loadContents: 'Wczytaj zawartość',
@@ -375,6 +384,9 @@ const bundles = {
     allSources: 'Wszystkie źródła',
     entryCount: count => `${count} ${count === 1 ? 'wpis' : 'wpisów'}`,
     itemCount: count => `${count} ${count === 1 ? 'element' : 'elementów'}`,
+    showFullText: 'Pokaż pełny tekst',
+    hideFullText: 'Ukryj pełny tekst',
+    textLength: count => `${count.toLocaleString()} znaków`,
     storeNumber: number => `Magazyn ${number}`,
     charsUsed: (used, maximum) => `${used} / ${maximum} znaków`,
     percentUsed: value => `Wykorzystano ${value}%`,
@@ -464,6 +476,7 @@ export function createMemoryApi(ctx) {
       Math.max(15_000, Number(timeout) * 1000 + 10_000)
     ),
     getHindsightContents: options => get('/hindsight/contents', options, 120_000),
+    getHindsightDocument: documentId => get('/hindsight/document', { document_id: documentId }, 120_000),
     recallHindsight: (query, limit = QUERY_CONTROL_CONFIG.hindsight.defaultLimit) => get('/hindsight/recall', { query, limit }, 120_000),
     reflectHindsight: query => get('/hindsight/reflect', { query }, 180_000),
     getMnemosyneContents: options => get('/mnemosyne/contents', options, 120_000),
@@ -1175,8 +1188,14 @@ function itemContent(item) {
   return item?.memory ?? item?.text ?? item?.content ?? item?.excerpt ?? item?.summary ?? item?.value ?? ''
 }
 
-function MemoryItemCard({ item, index, t, kind }) {
+export function MemoryItemCard({ item, index, t, kind, loadDocument }) {
   const content = itemContent(item)
+  // Hindsight source documents arrive metadata-only; the full text (often a
+  // whole conversation) is requested only when the card is expanded.
+  const lazyDocument = Boolean(loadDocument) && item?.type === 'document' && item?.text_loaded === false
+  const [expanded, setExpanded] = useState(false)
+  const documentText = useMutation({ mutationFn: () => loadDocument(item.id) })
+  const textLength = item?.metadata?.text_length
   const id = item?.id ?? item?.fact_id ?? index + 1
   const itemScore = score(item?.score ?? item?.similarity ?? item?.importance ?? item?.confidence)
   const type = item?.display_type ?? item?.type ?? item?.source
@@ -1202,6 +1221,45 @@ function MemoryItemCard({ item, index, t, kind }) {
           content
             ? jsx('p', { className: 'mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed', children: String(content) })
             : null,
+          lazyDocument ? jsxs('div', {
+            className: 'mt-2 space-y-2',
+            children: [
+              Number.isFinite(Number(textLength)) && textLength !== null
+                ? jsx('p', { className: 'text-xs', style: MUTED, children: t('textLength', Number(textLength)) })
+                : null,
+              jsx(Button, {
+                variant: 'outline',
+                disabled: documentText.isPending,
+                onClick: () => {
+                  if (!expanded && !documentText.data?.document && !documentText.isPending) documentText.mutate()
+                  setExpanded(!expanded)
+                },
+                children: expanded ? t('hideFullText') : t('showFullText')
+              }),
+              expanded && documentText.isPending ? jsx(LoadingLine, { label: t('loading') }) : null,
+              expanded && documentText.error ? jsx(ErrorNotice, { error: documentText.error, t }) : null,
+              expanded && documentText.data?.error ? jsx(ErrorNotice, { error: documentText.data.error, t }) : null,
+              expanded && documentText.data?.document
+                ? jsx('div', {
+                  className: 'max-h-96 space-y-2 overflow-y-auto whitespace-pre-wrap break-words rounded-md border p-2 text-sm leading-relaxed',
+                  style: BORDER,
+                  // Retained chats are JSON message lists; show them as a transcript.
+                  children: list(documentText.data.document.messages).length
+                    ? list(documentText.data.document.messages).map((message, i) => jsxs('div', {
+                      children: [
+                        jsx('div', {
+                          className: 'text-xs',
+                          style: MUTED,
+                          children: `${message.role || 'message'}${message.timestamp ? ` · ${formatTime(message.timestamp, t)}` : ''}`
+                        }),
+                        jsx('div', { children: String(message.content ?? '') })
+                      ]
+                    }, i))
+                    : String(documentText.data.document.text ?? '')
+                })
+                : null
+            ]
+          }) : null,
           item?.path ? jsx(PathRow, { label: t('source'), value: item.path }) : null,
           item?.tags ? jsx(TagList, { value: item.tags, label: t('tags'), t }) : null,
           timestamp ? jsx('p', { className: 'mt-3 text-xs', style: MUTED, children: formatTime(timestamp, t) }) : null,
@@ -1222,7 +1280,7 @@ function MemoryItemCard({ item, index, t, kind }) {
   })
 }
 
-function Collection({ items, title, empty, t, kind }) {
+function Collection({ items, title, empty, t, kind, loadDocument }) {
   const values = list(items)
   return jsxs('div', {
     className: 'space-y-2',
@@ -1235,7 +1293,7 @@ function Collection({ items, title, empty, t, kind }) {
         ]
       }) : null,
       values.length
-        ? values.map((item, index) => jsx(MemoryItemCard, { item, index, t, kind }, item?.id ?? `${kind || 'item'}-${index}`))
+        ? values.map((item, index) => jsx(MemoryItemCard, { item, index, t, kind, loadDocument }, item?.id ?? `${kind || 'item'}-${index}`))
         : jsx(EmptyState, { title: empty || t('noMatches') })
     ]
   })
@@ -1413,7 +1471,7 @@ function MnemosyneSnapshot({ data, t }) {
   })
 }
 
-function OperationResult({ mutation, provider, kind, t }) {
+function OperationResult({ mutation, provider, kind, t, api }) {
   if (!mutation) return null
   if (mutation.isPending) return jsx(LoadingLine, { label: t('loading') })
   if (mutation.error) return jsx(ErrorNotice, { error: mutation.error, t })
@@ -1427,7 +1485,7 @@ function OperationResult({ mutation, provider, kind, t }) {
       className: 'space-y-4',
       children: [
         jsx(Collection, { items: data?.memories, title: t('memories'), t, kind: t('result') }),
-        jsx(Collection, { items: data?.documents, title: t('contents'), t, kind: t('result') })
+        jsx(Collection, { items: data?.documents, title: t('contents'), t, kind: t('result'), loadDocument: id => api.getHindsightDocument(id) })
       ]
     })
   } else if (provider === 'hindsight' && kind === 'recall') {
@@ -1519,10 +1577,17 @@ function OperationControls({ provider, api, contents, t }) {
         children: [
           jsx(Field, {
             label: t('queryContentFilter'),
-            children: jsx(Input, {
-              value: query,
-              onChange: event => setQuery(event.target.value),
-              placeholder: t('queryContentPlaceholder')
+            children: jsxs(Fragment, {
+              children: [
+                jsx(Input, {
+                  value: query,
+                  onChange: event => setQuery(event.target.value),
+                  placeholder: t('queryContentPlaceholder')
+                }),
+                provider === 'hindsight'
+                  ? jsx('p', { className: 'mt-1 max-w-sm text-xs', style: MUTED, 'data-testid': 'document-search-note', children: t('documentSearchNote') })
+                  : null
+              ]
             })
           }),
           jsx(Field, {
@@ -1571,7 +1636,7 @@ function OperationControls({ provider, api, contents, t }) {
           })
         ]
       }),
-      jsx(OperationResult, { mutation: contents, provider, kind: 'contents', t }),
+      jsx(OperationResult, { mutation: contents, provider, kind: 'contents', t, api }),
       jsx(OperationResult, { mutation: recall, provider, kind: 'recall', t }),
       jsx(OperationResult, { mutation: secondary, provider, kind: secondKind, t })
     ]

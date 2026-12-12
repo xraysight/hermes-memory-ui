@@ -2013,7 +2013,41 @@ def _hindsight_client_call(cfg: Dict[str, Any], fn: Callable[[Any], Any]) -> Any
         raise
 
 
-def _normalize_hindsight_document(item: Any, index: int) -> Dict[str, Any]:
+def _hindsight_conversation_messages(text: str) -> List[Dict[str, Any]]:
+    """Parse a Hermes-retained conversation (a JSON list of role/content messages).
+
+    Hermes retains whole chats as one JSON array per document. Returns ``[]``
+    for anything else so the caller falls back to the raw text.
+    """
+    if not text.lstrip().startswith("["):
+        return []
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return []
+    messages: List[Dict[str, Any]] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("content"), str):
+            continue
+        content = entry["content"]
+        if "\n" not in content:
+            # Retained content often carries literal backslash-n sequences.
+            content = content.replace("\\n", "\n")
+        messages.append({
+            "role": str(entry.get("role") or ""),
+            "content": content,
+            "timestamp": entry.get("timestamp"),
+        })
+    return messages
+
+
+def _normalize_hindsight_document(item: Any, index: int, *, full_text: bool = False) -> Dict[str, Any]:
+    """Normalize a Hindsight document.
+
+    List rows carry metadata only (no text). ``full_text=True`` marks a row
+    fetched through ``get_document``; otherwise ``text`` is empty and the UI
+    loads the full text on demand via ``/hindsight/document``.
+    """
     data = item if isinstance(item, dict) else _object_to_dict(item)
 
     def attr(name: str, default: Any = None) -> Any:
@@ -2027,12 +2061,15 @@ def _normalize_hindsight_document(item: Any, index: int) -> Dict[str, Any]:
     return {
         "id": attr("id") or attr("document_id") or str(index + 1),
         "text": str(text),
+        "text_loaded": full_text,
+        "messages": _hindsight_conversation_messages(str(text)) if full_text else [],
         "type": "document",
         "score": None,
         "metadata": {
             "source": "hindsight_client_documents",
             "memory_unit_count": attr("memory_unit_count"),
             "text_length": attr("text_length") or len(str(text)),
+            "matched_fields": attr("matched_fields") or [],
             "created_at": _json_safe(attr("created_at")),
             "updated_at": _json_safe(attr("updated_at")),
             "tags": attr("tags", []) or [],
@@ -2084,35 +2121,18 @@ def _hindsight_contents_payload(
                 offset=0,
                 _request_timeout=_hindsight_timeout_seconds(cfg),
             )
+            # Document text is large (whole conversations), so list rows stay
+            # metadata-only and the search is delegated to the server, which
+            # matches IDs and (Hindsight >= 1.1) document text.
             docs_resp = await client.documents.list_documents(
                 bank_id=bank_id,
-                q=None,
-                limit=max(limit, 100),
+                q=search,
+                limit=limit,
                 offset=0,
                 _request_timeout=_hindsight_timeout_seconds(cfg),
             )
             docs_items = list(getattr(docs_resp, "items", None) or [])
-            detailed_docs: List[Dict[str, Any]] = []
-            for item in docs_items[: max(limit, 100)]:
-                doc_id = getattr(item, "id", None) or (_object_to_dict(item).get("id") if item is not None else None)
-                doc_data = item
-                if doc_id:
-                    try:
-                        doc_data = await client.documents.get_document(
-                            bank_id=bank_id,
-                            document_id=str(doc_id),
-                            _request_timeout=_hindsight_timeout_seconds(cfg),
-                        )
-                    except Exception:
-                        doc_data = item
-                normalized = _normalize_hindsight_document(doc_data, len(detailed_docs))
-                if search:
-                    haystack = (normalized.get("text", "") + " " + normalized.get("id", "") + " " + json.dumps(normalized.get("metadata", {}))).casefold()
-                    if search.casefold() not in haystack:
-                        continue
-                detailed_docs.append(normalized)
-                if len(detailed_docs) >= limit:
-                    break
+            detailed_docs = [_normalize_hindsight_document(item, index) for index, item in enumerate(docs_items[:limit])]
             memories_items = list(getattr(memories_resp, "items", None) or [])
             return {
                 "stats": _json_safe(_object_to_dict(stats_resp)),
@@ -2130,6 +2150,35 @@ def _hindsight_contents_payload(
         base["documents"] = content.get("documents", [])
         base["document_count"] = len(base["documents"])
         base["total_documents"] = content.get("total_documents", base["document_count"])
+    except Exception as exc:
+        base["error"] = _safe_error(exc)
+    return base
+
+
+def _hindsight_document_payload(
+    document_id: str,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Load the full text of one Hindsight source document (on demand)."""
+    config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    cfg = _load_hindsight_config(config)
+    document_id = document_id.strip() if isinstance(document_id, str) else ""
+    base = _hindsight_config_payload(config)
+    base.update({"operation": "document", "document_id": document_id, "document": None})
+    if not document_id:
+        base["error"] = "document_id is required."
+        return base
+    bank_id = str(cfg.get("bank_id") or "hermes")
+    try:
+        async def fetch_document(client: Any) -> Any:
+            return await client.documents.get_document(
+                bank_id=bank_id,
+                document_id=document_id,
+                _request_timeout=_hindsight_timeout_seconds(cfg),
+            )
+
+        doc = _hindsight_client_call(cfg, fetch_document)
+        base["document"] = _normalize_hindsight_document(doc, 0, full_text=True)
     except Exception as exc:
         base["error"] = _safe_error(exc)
     return base
@@ -2783,6 +2832,13 @@ async def hindsight_contents(
     search: Optional[str] = Query(None),
 ) -> Dict[str, Any]:
     return _hindsight_contents_payload(limit=limit, search=search or None)
+
+
+@router.get("/hindsight/document")
+def hindsight_document(  # sync on purpose: FastAPI runs it in a threadpool so a slow Hindsight call does not block the event loop
+    document_id: str = Query(..., min_length=1),
+) -> Dict[str, Any]:
+    return _hindsight_document_payload(document_id)
 
 
 @router.get("/hindsight/recall")
