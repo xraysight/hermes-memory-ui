@@ -112,6 +112,7 @@ const bundles = {
     query: 'Query',
     queryContentFilter: 'Query / content filter',
     queryContentPlaceholder: 'ask or filter provider memory…',
+    documentSearchNote: 'Searching document text needs Hindsight server 1.1 or newer. Document search no longer matches tags or metadata.',
     queryHint: 'Operations run only when you choose an action.',
     temporalWeight: 'Temporal weight',
     loadContents: 'Load contents',
@@ -216,6 +217,7 @@ const bundles = {
     query: '查询',
     queryContentFilter: '查询 / 内容筛选',
     queryContentPlaceholder: '向记忆提供方提问或筛选…',
+    documentSearchNote: '搜索文档正文需要 Hindsight 服务器 1.1 或更高版本。文档搜索不再匹配标签或元数据。',
     queryHint: '仅在主动操作时执行。',
     temporalWeight: '时间权重',
     loadContents: '加载内容',
@@ -320,6 +322,7 @@ const bundles = {
     query: 'Zapytanie',
     queryContentFilter: 'Zapytanie / filtr zawartości',
     queryContentPlaceholder: 'zapytaj lub filtruj pamięć źródła…',
+    documentSearchNote: 'Wyszukiwanie w treści dokumentów wymaga serwera Hindsight 1.1 lub nowszego. Wyszukiwanie dokumentów nie dopasowuje już tagów ani metadanych.',
     queryHint: 'Operacje uruchamiają się wyłącznie po wybraniu działania.',
     temporalWeight: 'Waga czasowa',
     loadContents: 'Wczytaj zawartość',
@@ -1185,7 +1188,7 @@ function itemContent(item) {
   return item?.memory ?? item?.text ?? item?.content ?? item?.excerpt ?? item?.summary ?? item?.value ?? ''
 }
 
-function MemoryItemCard({ item, index, t, kind, loadDocument }) {
+export function MemoryItemCard({ item, index, t, kind, loadDocument }) {
   const content = itemContent(item)
   // Hindsight source documents arrive metadata-only; the full text (often a
   // whole conversation) is requested only when the card is expanded.
@@ -1228,7 +1231,7 @@ function MemoryItemCard({ item, index, t, kind, loadDocument }) {
                 variant: 'outline',
                 disabled: documentText.isPending,
                 onClick: () => {
-                  if (!expanded && !documentText.data && !documentText.isPending) documentText.mutate()
+                  if (!expanded && !documentText.data?.document && !documentText.isPending) documentText.mutate()
                   setExpanded(!expanded)
                 },
                 children: expanded ? t('hideFullText') : t('showFullText')
@@ -1574,10 +1577,17 @@ function OperationControls({ provider, api, contents, t }) {
         children: [
           jsx(Field, {
             label: t('queryContentFilter'),
-            children: jsx(Input, {
-              value: query,
-              onChange: event => setQuery(event.target.value),
-              placeholder: t('queryContentPlaceholder')
+            children: jsxs(Fragment, {
+              children: [
+                jsx(Input, {
+                  value: query,
+                  onChange: event => setQuery(event.target.value),
+                  placeholder: t('queryContentPlaceholder')
+                }),
+                provider === 'hindsight'
+                  ? jsx('p', { className: 'mt-1 max-w-sm text-xs', style: MUTED, 'data-testid': 'document-search-note', children: t('documentSearchNote') })
+                  : null
+              ]
             })
           }),
           jsx(Field, {

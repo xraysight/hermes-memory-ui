@@ -160,4 +160,13 @@ assert.equal(walkAll(row, node => hasClass(node, 'memory-ui-message')).length, 2
 assert.deepEqual(walkAll(row, node => hasClass(node, 'memory-ui-fact-content')).map(node => node.props.children[0]), ['User: hi', 'Assistant: hello'])
 assert.ok(!walkAll(row, node => String(node.props?.children?.[0] ?? '').startsWith('[{')).length, 'raw JSON must not be shown')
 
+// The filter explains the document-search limits.
+reset()
+tree = render(Section, sectionNode.props)
+const note = walk(tree, node => hasClass(node, 'memory-ui-filter-note'))
+assert.ok(note, 'filter must carry a search-limits note')
+const noteText = [].concat(note.props.children).join('')
+assert.ok(noteText.includes('1.1'), noteText)
+assert.ok(/tags or metadata/.test(noteText), noteText)
+
 console.log('Dashboard Hindsight document previews: ok')

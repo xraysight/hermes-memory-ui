@@ -1512,6 +1512,13 @@ def test_hindsight_contents_search_is_delegated_to_server_text_match(monkeypatch
     assert payload["documents"][0]["metadata"]["matched_fields"] == ["original_text"]
 
 
+def test_hindsight_document_route_is_a_sync_handler(monkeypatch, tmp_path):
+    # A sync def runs in FastAPI's threadpool, so a slow Hindsight call cannot block the event loop.
+    import inspect
+    module = install_fake_hindsight_documents(monkeypatch, tmp_path, [], [], "x")
+    assert not inspect.iscoroutinefunction(module.hindsight_document)
+
+
 def test_hindsight_document_payload_loads_full_text_for_one_document(monkeypatch, tmp_path):
     calls = []
     module = install_fake_hindsight_documents(monkeypatch, tmp_path, calls, [], "full conversation " * 1000)

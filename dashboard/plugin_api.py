@@ -2835,7 +2835,7 @@ async def hindsight_contents(
 
 
 @router.get("/hindsight/document")
-async def hindsight_document(
+def hindsight_document(  # sync on purpose: FastAPI runs it in a threadpool so a slow Hindsight call does not block the event loop
     document_id: str = Query(..., min_length=1),
 ) -> Dict[str, Any]:
     return _hindsight_document_payload(document_id)

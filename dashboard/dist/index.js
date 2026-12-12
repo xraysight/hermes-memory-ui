@@ -949,7 +949,8 @@
               value: query,
               placeholder: "ask or filter Hindsight memory...",
               onChange: function (ev) { setQuery(ev.target.value); }
-            })
+            }),
+            e("div", { className: "memory-ui-muted memory-ui-filter-note" }, "Searching document text needs Hindsight server 1.1 or newer. Document search no longer matches tags or metadata.")
           ),
           e("div", { className: "memory-ui-control" },
             e("label", null, "Limit"),
