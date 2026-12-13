@@ -2,6 +2,8 @@
 
 # Hermes Memory UI Plugin
 
+![The Nous Girl mascot emerges from a laptop and helps a user find saved facts](docs/assets/hermes-memory-ui-view.png)
+
 Read-only [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin for inspecting memory in Hermes Dashboard and Hermes Desktop.
 
 The Dashboard and Desktop interfaces are separate delivery artifacts. They share only the profile-aware Python backend API.
