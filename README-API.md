@@ -26,7 +26,7 @@ Profile routing does not override provider-side sharing. Profiles configured wit
 
 ### GET `/status`
 
-Returns plugin status, active Hermes home, configured memory provider, built-in memory paths, holographic DB path, Mem0 configuration status, Honcho configuration status, Mnemosyne configuration status, Hindsight configuration status, and ByteRover CLI/configuration status.
+Returns plugin status, active Hermes home, configured memory provider, built-in memory paths, holographic DB path, Mem0 configuration status, Honcho configuration status, Mnemosyne configuration status, Hindsight configuration status, ByteRover CLI/configuration status, and Graphiti MCP endpoint/group configuration status.
 
 Example:
 
@@ -245,9 +245,39 @@ Example:
 curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/hindsight/reflect?query=dashboard' | jq
 ```
 
+### GET `/graphiti`
+
+Returns read-only Graphiti provider status plus recent episodes from the configured Graphiti MCP server (`get_episodes`). The endpoint URL comes from `memory.graphiti-mcp-memory.url` (read directly from config; the `/mcp` suffix is added to the URL path while query/fragment are preserved), the group from `memory.graphiti-mcp-memory.group_id` (default `hermes-<profile>`), and the optional bearer token from `GRAPHITI_API_KEY`. No mutating Graphiti tool is ever called.
+
+Query parameters:
+
+- `limit`: 1-100, default 25; the backend requests one extra episode to report `has_more`
+- `search`: optional case-insensitive substring filter applied to the fetched episodes (name, content, and source metadata)
+
+The response includes `episodes` (normalized with `id`, `type`, `title`, `content`, `created_at`, `metadata`), `episode_count`, `has_more`, and Graphiti configuration fields (`url` with secrets redacted, `group_id`, `mcp_available`, `provider_configured`, `provider_mapped_from`).
+
+```bash
+curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/graphiti?limit=25&search=Graphiti' | jq
+```
+
+### GET `/graphiti/search`
+
+Runs explicit semantic search through the Graphiti MCP server: `search_memory_facts` and `search_nodes`.
+
+Query parameters:
+
+- `query`: required search string
+- `limit`: 1-100, default 25 (maximum facts and nodes requested)
+
+The response includes `facts` (normalized entity edges with `tags` such as `invalid`/`expired` when the edge is no longer current) and `nodes` (entity summaries with labels as tags). A partial failure in one of the two calls is reported in `error` while the other result is still returned.
+
+```bash
+curl 'http://127.0.0.1:9119/api/plugins/hermes-memory-ui/graphiti/search?query=Graphiti&limit=25' | jq
+```
+
 ### GET `/snapshot`
 
-Combined payload used by the UI. Accepts the same query parameters as `/holographic`; `limit` and `search` are also applied to Mem0, Honcho, Mnemosyne, and ByteRover, with Honcho and Mnemosyne internally capped at 100 and ByteRover capped at 50. Hindsight in `/snapshot` is status/config only and does not query recall/reflect.
+Combined payload used by the UI. Accepts the same query parameters as `/holographic`; `limit` and `search` are also applied to Mem0, Honcho, Mnemosyne, and ByteRover, with Honcho and Mnemosyne internally capped at 100 and ByteRover capped at 50. Hindsight and Graphiti in `/snapshot` are status/config only and do not call their backends.
 
 ```bash
 curl http://127.0.0.1:9119/api/plugins/hermes-memory-ui/snapshot | jq

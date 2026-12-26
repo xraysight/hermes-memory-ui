@@ -1154,6 +1154,142 @@
     );
   }
 
+  function GraphitiResultRow(props) {
+    const item = props.item;
+    const metadata = item.metadata && Object.keys(item.metadata).length ? JSON.stringify(item.metadata) : "";
+    return e("div", { className: "memory-ui-fact" },
+      e("div", { className: "memory-ui-fact-top" },
+        e("div", { className: "memory-ui-fact-id" }, "#" + (item.id || "")),
+        item.type ? e(Badge, { tone: "outline" }, String(item.type)) : null,
+        (item.tags || []).map(function (tag, index) { return e(Badge, { key: "tag-" + index, tone: "outline" }, String(tag)); })
+      ),
+      item.title ? e("div", { className: "memory-ui-muted" }, item.title) : null,
+      e("div", { className: "memory-ui-fact-content" }, item.content || ""),
+      metadata ? e("div", { className: "memory-ui-tags" }, "metadata: ", metadata) : null,
+      item.created_at ? e("div", { className: "memory-ui-muted" }, "Time: ", fmtTime(item.created_at)) : null
+    );
+  }
+
+  function GraphitiSection(props) {
+    const data = props.graphiti;
+    const [query, setQuery] = useState("");
+    const [limit, setLimit] = useState("25");
+    const [contentsData, setContentsData] = useState(null);
+    const [searchData, setSearchData] = useState(null);
+    const [contentsLoading, setContentsLoading] = useState(false);
+    const [searchLoading, setSearchLoading] = useState(false);
+    const [contentsError, setContentsError] = useState(null);
+    const [searchError, setSearchError] = useState(null);
+
+    function loadContents() {
+      const p = new URLSearchParams();
+      p.set("limit", limit || "25");
+      if (query.trim()) p.set("search", query);
+      setContentsLoading(true);
+      setContentsError(null);
+      fetchPluginJSON("/api/plugins/hermes-memory-ui/graphiti?" + p.toString())
+        .then(publishFresh(setContentsData))
+        .catch(function (err) { setContentsError(err && err.message ? err.message : String(err)); })
+        .finally(function () { setContentsLoading(false); });
+    }
+
+    function runSearch() {
+      if (!query.trim()) {
+        setSearchError("Enter a query first.");
+        return;
+      }
+      const p = new URLSearchParams();
+      p.set("query", query);
+      p.set("limit", limit || "25");
+      setSearchLoading(true);
+      setSearchError(null);
+      fetchPluginJSON("/api/plugins/hermes-memory-ui/graphiti/search?" + p.toString())
+        .then(publishFresh(setSearchData))
+        .catch(function (err) { setSearchError(err && err.message ? err.message : String(err)); })
+        .finally(function () { setSearchLoading(false); });
+    }
+
+    useEffect(function () { loadContents(); }, []);
+    if (!data) return null;
+
+    const episodes = contentsData && contentsData.episodes ? contentsData.episodes : [];
+    const facts = searchData && searchData.facts ? searchData.facts : [];
+    const nodes = searchData && searchData.nodes ? searchData.nodes : [];
+    return e("div", { className: "memory-ui-section" },
+      e("div", { className: "memory-ui-section-header" },
+        e("div", null,
+          e("h2", null, "Graphiti memory"),
+          e("p", null, "Read-only view of the Graphiti MCP knowledge graph: recent episodes, semantic fact and entity search.")
+        ),
+        e("div", { className: "memory-ui-badges" },
+          e(Badge, { tone: data.provider_configured ? "outline" : "secondary" }, data.provider_configured ? (data.provider_mapped_from ? "shown via " + data.provider_mapped_from : "active provider") : "not active"),
+          e(Badge, { tone: "outline" }, "group " + (data.group_id || "—")),
+          e(Badge, { tone: data.mcp_available ? "outline" : "secondary" }, data.mcp_available ? "mcp sdk ok" : "mcp sdk missing")
+        )
+      ),
+      e("div", { className: "memory-ui-grid-4" },
+        e(StatCard, { label: "Episodes", value: contentsData ? (contentsData.episode_count || 0) : 0, hint: contentsData && contentsData.has_more ? "more available" : "recent episodes" }),
+        e(StatCard, { label: "Facts", value: searchData ? (searchData.fact_count || 0) : 0, hint: "semantic fact matches" }),
+        e(StatCard, { label: "Entities", value: searchData ? (searchData.node_count || 0) : 0, hint: "entity node matches" }),
+        e(StatCard, { label: "Group", value: data.group_id || "—", hint: "Graphiti namespace" })
+      ),
+      e(Card, null,
+        e(CardContent, { className: "memory-ui-controls memory-ui-provider-controls" },
+          e("div", { className: "memory-ui-control" },
+            e("label", null, "Query / content filter"),
+            e(Input, {
+              value: query,
+              placeholder: "search facts and entities, or filter recent episodes...",
+              onChange: function (ev) { setQuery(ev.target.value); }
+            })
+          ),
+          e("div", { className: "memory-ui-control" },
+            e("label", null, "Limit"),
+            e("select", {
+              className: "memory-ui-select",
+              value: limit,
+              onChange: function (ev) { setLimit(ev.target.value); }
+            },
+              e("option", { value: "10" }, "10"),
+              e("option", { value: "25" }, "25"),
+              e("option", { value: "50" }, "50"),
+              e("option", { value: "100" }, "100")
+            )
+          ),
+          e("div", { className: "memory-ui-provider-actions" },
+            e(Button, { onClick: runSearch, className: "memory-ui-refresh", disabled: searchLoading }, searchLoading ? "Searching..." : "Search facts & entities"),
+            e(Button, { onClick: loadContents, className: "memory-ui-refresh", disabled: contentsLoading }, contentsLoading ? "Loading..." : "Refresh episodes")
+          )
+        )
+      ),
+      e(ErrorBox, { error: data.error || contentsError || searchError || (contentsData && contentsData.error) || (searchData && searchData.error) }),
+      e("div", { className: "memory-ui-path" }, data.url || ""),
+      searchData ? e("div", { className: "memory-ui-fact-list" },
+        e("div", { className: "memory-ui-contents-toolbar" },
+          e("div", { className: "memory-ui-muted" }, "Search · facts: ", searchData.fact_count || 0, " · entities: ", searchData.node_count || 0, " · query: ", searchData.query || "")
+        ),
+        facts.length
+          ? facts.map(function (item, index) { return e(GraphitiResultRow, { key: "graphiti-fact-" + index, item: item }); })
+          : e(EmptyState, null, "No facts returned for this query."),
+        nodes.length
+          ? nodes.map(function (item, index) { return e(GraphitiResultRow, { key: "graphiti-node-" + index, item: item }); })
+          : null
+      ) : null,
+      e("div", { className: "memory-ui-fact-list" },
+        e("div", { className: "memory-ui-contents-toolbar" },
+          e("div", { className: "memory-ui-muted" }, "Episodes shown: ", contentsData ? (contentsData.episode_count || 0) : 0, contentsData && contentsData.has_more ? " (more available)" : ""),
+          e(Button, { onClick: loadContents, className: "memory-ui-refresh", disabled: contentsLoading }, contentsLoading ? "Loading..." : "Refresh episodes")
+        ),
+        contentsLoading && !contentsData ? e(EmptyState, null, "Loading Graphiti episodes...") : null,
+        !contentsData && !contentsLoading ? e(EmptyState, null, "Episodes not loaded yet.") : null,
+        episodes.length
+          ? episodes.map(function (item, index) { return e(GraphitiResultRow, { key: "graphiti-episode-" + index, item: item }); })
+          : null,
+        !contentsLoading && contentsData && !episodes.length ? e(EmptyState, null, "No Graphiti episodes returned.") : null
+      )
+    );
+  }
+
   function MemoryPage() {
     const [snapshot, setSnapshot] = useState(null);
     const [loading, setLoading] = useState(false);
@@ -1187,13 +1323,15 @@
     const mnemosyne = snapshot && snapshot.mnemosyne;
     const hindsight = snapshot && snapshot.hindsight;
     const byterover = snapshot && snapshot.byterover;
+    const graphiti = snapshot && snapshot.graphiti;
     const showHolographic = !!(holographic && holographic.provider_configured);
     const showMem0 = !!(mem0 && mem0.provider_configured);
     const showHoncho = !!(honcho && honcho.provider_configured);
     const showMnemosyne = !!(mnemosyne && mnemosyne.provider_configured);
     const showHindsight = !!(hindsight && hindsight.provider_configured);
     const showByteRover = !!(byterover && byterover.provider_configured);
-    const heroGridClass = showHolographic || showMem0 || showHoncho || showMnemosyne || showHindsight || showByteRover ? "memory-ui-grid-4" : "memory-ui-grid-2";
+    const showGraphiti = !!(graphiti && graphiti.provider_configured);
+    const heroGridClass = showHolographic || showMem0 || showHoncho || showMnemosyne || showHindsight || showByteRover || showGraphiti ? "memory-ui-grid-4" : "memory-ui-grid-2";
 
     return e("div", { className: "memory-ui-page" },
       e(Card, { className: "memory-ui-hero" },
@@ -1218,6 +1356,7 @@
             showMnemosyne ? e(StatCard, { label: "Mnemosyne", value: mnemosyne ? (mnemosyne.total_memories || 0) : 0, hint: "local episodes" }) : null,
             showByteRover ? e(StatCard, { label: "ByteRover", value: "configured", hint: "search/query memory" }) : null,
             showHindsight ? e(StatCard, { label: "Hindsight", value: hindsight ? (hindsight.bank_id || "active") : "—", hint: "query-only memory" }) : null,
+            showGraphiti ? e(StatCard, { label: "Graphiti", value: graphiti ? (graphiti.group_id || "active") : "—", hint: "Graphiti MCP memory" }) : null,
             e(StatCard, { label: "Hermes home", value: builtin ? "active" : "—", hint: builtin ? builtin.hermes_home : "loading" }),
             e(StatCard, { label: "Generated", value: snapshot.generated_at ? fmtTime(snapshot.generated_at) : "—", hint: "snapshot time" })
           ) : e(EmptyState, null, "Loading memory snapshot...")
@@ -1250,6 +1389,10 @@
         showHindsight ? e(React.Fragment, null,
           e(Separator, null),
           e(HindsightSection, { hindsight: hindsight })
+        ) : null,
+        showGraphiti ? e(React.Fragment, null,
+          e(Separator, null),
+          e(GraphitiSection, { graphiti: graphiti })
         ) : null
       ) : null
     );

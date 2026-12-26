@@ -879,7 +879,7 @@ def test_provider_alias_does_not_change_reported_memory_provider(monkeypatch, tm
     assert module._dig(config, "memory", "provider") == "wrapped-hindsight"
 
 
-PROVIDER_VIEWS = ("holographic", "mem0", "honcho", "mnemosyne", "hindsight", "byterover")
+PROVIDER_VIEWS = ("holographic", "mem0", "honcho", "mnemosyne", "hindsight", "byterover", "graphiti")
 
 
 def _configured_views(payload):
@@ -2219,3 +2219,322 @@ def test_byterover_search_requires_project_root_to_avoid_creating_context(monkey
     assert "project_root is not configured" in payload["error"]
     assert "project_root is not configured" in query["error"]
     assert not log_path.exists(), "no project must not launch even brv locations"
+
+
+def test_graphiti_config_and_episode_payload(monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text("GRAPHITI_API_KEY=secret-graphiti-token\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp?token=hidden-url-secret\n"
+        "    group_id: shared\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_call(cfg, tool, arguments, timeout=None):
+        calls.append((tool, arguments))
+        assert tool == "get_episodes"
+        return {"message": "Episodes retrieved successfully", "episodes": [
+            {
+                "uuid": "e1",
+                "name": "Hermes turn 1",
+                "content": "User: alpha\n\nAssistant: beta",
+                "created_at": "2026-12-23T05:00:00Z",
+                "source": "text",
+                "source_description": "source=hermes; kind=turn",
+                "group_id": "shared",
+            },
+            {
+                "uuid": "e2",
+                "name": "Hermes turn 2",
+                "content": "User: gamma\n\nAssistant: delta",
+                "created_at": "2026-12-23T04:00:00Z",
+                "source": "text",
+                "source_description": "source=hermes; kind=turn",
+                "group_id": "shared",
+            },
+        ]}
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_graphiti_call_tool", fake_call)
+    monkeypatch.setattr(module, "_graphiti_mcp_available", lambda: True)
+
+    cfg = module._load_graphiti_config()
+    assert cfg["provider_configured"] is True
+    assert cfg["provider_mapped_from"] is None
+    assert cfg["api_key_present"] is True
+    assert cfg["group_id"] == "shared"
+
+    payload = module._graphiti_payload(limit=1)
+    assert payload["episode_count"] == 1
+    assert payload["has_more"] is True
+    assert payload["episodes"][0]["id"] == "e1"
+    assert payload["episodes"][0]["type"] == "episode"
+    assert payload["episodes"][0]["content"].startswith("User: alpha")
+    assert payload["provider_configured"] is True
+    dumped = json.dumps(payload)
+    assert "secret-graphiti-token" not in dumped
+    assert "hidden-url-secret" not in dumped
+    assert calls == [("get_episodes", {"group_ids": ["shared"], "max_episodes": 2})]
+
+    filtered = module._graphiti_payload(limit=5, search="gamma")
+    assert [item["id"] for item in filtered["episodes"]] == ["e2"]
+    assert filtered["episode_count"] == 1
+    assert filtered["has_more"] is False
+
+
+def test_graphiti_search_payload_normalizes_facts_and_nodes(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n"
+        "    group_id: shared\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_call(cfg, tool, arguments, timeout=None):
+        calls.append((tool, arguments))
+        if tool == "search_memory_facts":
+            return {"facts": [
+                {
+                    "uuid": "f1",
+                    "name": "USES",
+                    "fact": "Hermes uses Graphiti",
+                    "created_at": "2026-12-23T05:00:00Z",
+                    "valid_at": "2026-12-20T00:00:00Z",
+                    "invalid_at": None,
+                    "expired_at": None,
+                    "group_id": "shared",
+                    "episodes": ["e1"],
+                },
+                {"uuid": "f2", "name": "INVALID", "fact": "old claim", "invalid_at": "2026-12-22T00:00:00Z"},
+            ]}
+        if tool == "search_nodes":
+            return {"nodes": [{
+                "uuid": "n1",
+                "name": "Graphiti",
+                "labels": ["Entity"],
+                "summary": "shared memory",
+                "created_at": "2026-12-19T00:00:00Z",
+            }]}
+        raise AssertionError(tool)
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_graphiti_call_tool", fake_call)
+    monkeypatch.setattr(module, "_graphiti_mcp_available", lambda: True)
+
+    payload = module._graphiti_search_payload("graphiti", limit=3)
+
+    assert payload["error"] is None
+    assert payload["fact_count"] == 2
+    assert payload["facts"][0]["content"] == "Hermes uses Graphiti"
+    assert payload["facts"][0]["tags"] == []
+    assert payload["facts"][1]["tags"] == ["invalid"]
+    assert payload["node_count"] == 1
+    assert payload["nodes"][0]["title"] == "Graphiti"
+    assert payload["nodes"][0]["content"] == "shared memory"
+    assert payload["nodes"][0]["tags"] == ["Entity"]
+    assert [call[0] for call in calls] == ["search_memory_facts", "search_nodes"]
+    assert all(call[1]["group_ids"] == ["shared"] for call in calls)
+
+
+def test_graphiti_alias_and_status_snapshot_include_view(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: wrapped-graphiti\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n"
+        "    group_id: shared\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n"
+        "      wrapped-graphiti: graphiti\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+    import asyncio
+
+    snapshot = asyncio.run(module.snapshot(limit=5))
+    status = asyncio.run(module.status())
+
+    assert snapshot["graphiti"]["provider_configured"] is True
+    assert snapshot["graphiti"]["provider_mapped_from"] == "wrapped-graphiti"
+    assert status["graphiti"]["provider_configured"] is True
+    assert status["graphiti"]["provider_mapped_from"] == "wrapped-graphiti"
+    assert status["graphiti"]["group_id"] == "shared"
+    assert "mcp_available" in snapshot["graphiti"]
+    dumped = json.dumps({"snapshot": snapshot, "status": status})
+    assert "api_key" not in snapshot["graphiti"]
+
+
+def test_graphiti_config_normalizes_url_and_defaults_group_without_provider(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+
+    cfg = module._load_graphiti_config()
+
+    assert cfg["url"] == "https://graphiti.example.com/mcp"
+    assert cfg["group_id"] == "hermes-default"
+    assert cfg["timeout"] == 30.0
+
+
+def test_graphiti_config_does_not_import_provider_plugin(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/\n",
+        encoding="utf-8",
+    )
+    marker = tmp_path / "provider-imported.marker"
+    plugin_dir = tmp_path / "plugins" / "graphiti-mcp-memory"
+    plugin_dir.mkdir(parents=True)
+    # Importing the plugin leaves a side effect that survives a caught
+    # exception; a plain `raise` could be swallowed and still pass.
+    (plugin_dir / "__init__.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('imported', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+
+    cfg = module._load_graphiti_config()
+    payload = module._graphiti_config_payload()
+
+    assert cfg["url"] == "https://graphiti.example.com/mcp"
+    assert cfg["group_id"] == "hermes-default"
+    assert payload["url"] == "https://graphiti.example.com/mcp"
+    assert not marker.exists(), "passive config reads must not import the provider plugin"
+
+
+def test_graphiti_view_inactive_for_independent_graphiti_provider(monkeypatch, tmp_path):
+    # The catalog also ships an unrelated `graphiti` provider; switching to it
+    # must not activate this view (nor reuse the leftover graphiti-mcp-memory
+    # endpoint).
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n"
+        "    group_id: shared\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+    import asyncio
+
+    config = module._read_yaml(tmp_path / "config.yaml")
+    snapshot = asyncio.run(module.snapshot(limit=5))
+    status = asyncio.run(module.status())
+
+    assert module._memory_provider(config) is None
+    assert module._provider_mapped_from(config, "graphiti") is None
+    assert snapshot["graphiti"]["provider_configured"] is False
+    assert snapshot["graphiti"]["provider_mapped_from"] is None
+    assert status["graphiti"]["provider_configured"] is False
+    assert status["graphiti"]["provider_mapped_from"] is None
+
+
+def test_ensure_graphiti_mcp_url_normalizes_path_only(monkeypatch, tmp_path):
+    module = load_plugin_api(monkeypatch, tmp_path)
+    normalize = module._ensure_graphiti_mcp_url
+
+    assert normalize("") == ""
+    assert normalize("https://example.com") == "https://example.com/mcp"
+    assert normalize("https://example.com/graphiti/") == "https://example.com/graphiti/mcp"
+    assert normalize("https://example.com/graphiti?token=abc") == "https://example.com/graphiti/mcp?token=abc"
+    assert normalize("https://example.com/mcp?token=abc") == "https://example.com/mcp?token=abc"
+    assert normalize("https://example.com/mcp/?token=abc#frag") == "https://example.com/mcp?token=abc#frag"
+
+
+def test_graphiti_connection_uses_normalized_url_and_redacts_credentials(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com?token=secret-graphiti-query\n",
+        encoding="utf-8",
+    )
+    seen_urls = []
+
+    async def fake_call(url, api_key, timeout, tool, arguments):
+        seen_urls.append(url)
+        return {"episodes": []}
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_graphiti_call_async", fake_call)
+    monkeypatch.setattr(module, "_graphiti_mcp_available", lambda: True)
+
+    payload = module._graphiti_payload(limit=2)
+
+    assert payload["error"] is None
+    assert seen_urls == ["https://graphiti.example.com/mcp?token=secret-graphiti-query"]
+    assert payload["url"] == "https://graphiti.example.com/mcp?token=[REDACTED]"
+    assert "secret-graphiti-query" not in json.dumps(payload)
+
+
+def test_graphiti_matches_native_provider_and_ignores_aliases_for_supported_providers(monkeypatch, tmp_path):
+    config_text = (
+        "memory:\n"
+        "  provider: mem0\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n"
+        "      mem0: graphiti\n"
+    )
+    (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    # A supported provider name never gets redirected by an alias.
+    assert module._memory_provider(config) == "mem0"
+    import asyncio
+
+    snapshot = asyncio.run(module.snapshot(limit=5))
+    assert snapshot["graphiti"]["provider_configured"] is False
+    assert snapshot["graphiti"]["provider_mapped_from"] is None
+    assert snapshot["mem0"]["provider_configured"] is True
+    assert snapshot["mem0"]["provider_mapped_from"] is None
+
+
+def test_graphiti_native_provider_name_maps_to_view_without_wrapper_label(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    assert module._memory_provider(config) == "graphiti"
+    assert module._provider_mapped_from(config, "graphiti") is None
+
+
+def test_graphiti_alias_can_target_native_provider_name(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: wrapped-graphiti\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n"
+        "plugins:\n"
+        "  hermes-memory-ui:\n"
+        "    provider_aliases:\n"
+        "      wrapped-graphiti: graphiti-mcp-memory\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+    config = module._read_yaml(tmp_path / "config.yaml")
+
+    assert module._memory_provider(config) == "graphiti"
+    assert module._provider_mapped_from(config, "graphiti") == "wrapped-graphiti"

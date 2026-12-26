@@ -83,6 +83,10 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
             "temporalWeightOptions": [0, 0.2, 0.5, 0.8, 1],
         },
         "byterover": {"queryTimeout": 60},
+        "graphiti": {
+            "defaultLimit": 25,
+            "limitOptions": [10, 25, 50, 100],
+        },
         "session": {
             "defaultLimit": 3,
             "defaultSort": "newest",
@@ -100,8 +104,14 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
             "temporalWeight": 0.8,
         },
         "mnemosynePrefetch": {"query": "release plan"},
+        "graphitiContents": {"limit": 50, "search": "release plan"},
+        "graphitiSearch": {"limit": 25, "query": "release plan"},
     }
     assert result["visibleProviders"] == ["holographic", "honcho", "hindsight"]
+    assert result["graphitiPartialChecks"] == {
+        "partialResultsShown": True,
+        "errorShownWithResults": True,
+    }
     assert result["builtinProfileChecks"] == {
         "paths": [
             "/builtin?profile=default",
@@ -126,7 +136,7 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
     }
 
     paths = result["restPaths"]
-    assert len(paths) == 11
+    assert len(paths) == 13
     assert all(path.startswith("/") for path in paths)
     assert all(not path.startswith("/api/") for path in paths)
     assert [path.split("?", 1)[0] for path in paths] == [
@@ -141,6 +151,8 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
         "/mnemosyne/contents",
         "/mnemosyne/recall",
         "/mnemosyne/prefetch",
+        "/graphiti",
+        "/graphiti/search",
     ]
     queries = [parse_qs(urlsplit(path).query) for path in paths]
     assert queries[0] == {
@@ -171,6 +183,8 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
         "temporal_weight": ["0.8"],
     }
     assert queries[10] == {"query": ["inject dashboard"]}
+    assert queries[11] == {"limit": ["50"], "search": ["dashboard"]}
+    assert queries[12] == {"limit": ["25"], "query": ["dashboard"]}
     assert result["restTimeouts"] == [
         120_000,
         120_000,
@@ -183,6 +197,8 @@ def test_desktop_plugin_registers_native_surfaces_and_scoped_api_calls():
         120_000,
         120_000,
         120_000,
+        60_000,
+        60_000,
     ]
 
 

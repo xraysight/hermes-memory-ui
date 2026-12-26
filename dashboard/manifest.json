@@ -1,7 +1,7 @@
 {
   "name": "hermes-memory-ui",
   "label": "Memory",
-  "description": "Read-only Hermes dashboard plugin for built-in, holographic, Mem0, Honcho, Mnemosyne, Hindsight, and ByteRover memory.",
+  "description": "Read-only Hermes dashboard plugin for built-in, holographic, Mem0, Honcho, Mnemosyne, Hindsight, ByteRover, and Graphiti memory.",
   "icon": "Database",
   "version": "0.8.1",
   "tab": {
