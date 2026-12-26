@@ -1,0 +1,11 @@
+pytest==9.1.1
+pyyaml==6.0.3
+fastapi==0.133.1
+httpx==0.28.1
+python-multipart==0.0.34
+psutil==7.2.2
+# Hermes v1.1.0 SDK and plugin validation CLI (source on PYTHONPATH).
+pydantic==2.14.4
+python-dotenv==1.2.4
+rich==14.3.4
+ruamel.yaml==0.18.16

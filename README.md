@@ -77,12 +77,12 @@ ByteRover memory view:
 
 ## Requirements
 
-- Hermes Agent with Hermes Dashboard or Hermes Desktop.
+- Hermes Agent **1.1.0 or later** with Hermes Dashboard or Hermes Desktop. Version 0.9.0 uses the [Python plugin SDK](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins/sdk). For an older host, stay on [v0.8.1](https://github.com/xraysight/hermes-memory-ui/releases/tag/v0.8.1).
 - For Dashboard: [dashboard plugin support](https://hermes-agent.nousresearch.com/docs/user-guide/features/extending-the-dashboard).
 - For Desktop: [Hermes Desktop Plugin SDK](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk).
 - Optional: external memory provider enabled.
 
-The built-in memory view works always, while an external memory provider section is shown only when `memory.provider` names that provider, or names a wrapper mapped to it with [`provider_aliases`](#wrapped-memory-providers). Below, "selected" means either case.
+The built-in memory view shows the entries Hermes makes available to the selected profile. An external memory provider section is shown only when `memory.provider` names that provider, or names a wrapper mapped to it with [`provider_aliases`](#wrapped-memory-providers). Below, "selected" means either case.
 
 ## Dashboard and Desktop delivery
 
@@ -92,6 +92,8 @@ The built-in memory view works always, while an external memory provider section
 - Desktop requests use the plugin-scoped, profile-aware `ctx.rest` client. That client reaches the same `/api/plugins/hermes-memory-ui/` backend used by Dashboard.
 
 The Desktop UI and Python backend are enabled separately. The regular plugin must be installed and present in `plugins.enabled` so Hermes mounts `dashboard/plugin_api.py`; copying or enabling only the Desktop disk plugin is not sufficient.
+
+The provider settings listed under `optional_env` in `plugin.yaml` are not installation requirements. The backend reads them through the SDK for the profile serving the request. It does not set or delete secrets.
 
 ## Installation
 
@@ -175,13 +177,19 @@ If it still fails to load, run `hermes logs gui -f`. If the Desktop UI loads but
 - `dashboard/` contains the Dashboard manifest, shared Python API, and tracked `dist/` browser assets. `dashboard/dist/` is release content, not a disposable local build directory.
 - `tests/` contains the Python test suite and production Desktop VM smoke harness.
 
-Run the complete verification suite from the repository root:
+Run the checks from the repository root with a Hermes Agent source checkout next to it (CI uses v1.1.0). The test environment includes the dependencies for the host's HTTP integration tests.
 
 ```bash
 git diff --check
 node --check desktop/plugin.js
 node --experimental-vm-modules tests/desktop_plugin_smoke.mjs desktop/plugin.js
-uv run --with pytest==9.1.1 --with pyyaml==6.0.3 python -m pytest -q
+export HERMES_AGENT_SOURCE="${HERMES_AGENT_SOURCE:-$PWD/../hermes-agent}"
+export PYTHONPATH="$HERMES_AGENT_SOURCE"
+uv venv --python 3.12
+uv pip install -r tests/requirements.txt
+.venv/bin/python -m hermes_cli.main plugins manifest . --check
+.venv/bin/python -m hermes_cli.main plugins validate . --require-sdk
+HERMES_HOST_PYTHON="$PWD/.venv/bin/python" .venv/bin/python -m pytest -q -rs
 ```
 
 ## What the UI shows
@@ -524,7 +532,7 @@ An interface that writes directly to files or SQLite can silently corrupt memory
 
 ### Why plugin backend instead of direct browser access?
 
-The Dashboard browser and Desktop renderer cannot and should not read local files or SQLite directly. `plugin_api.py` runs inside the serving Hermes process, resolves the active profile's `HERMES_HOME`, and exposes a narrow JSON API.
+The Dashboard browser and Desktop renderer cannot and should not read local files or SQLite directly. Hermes mounts `dashboard/plugin_api.py` separately from the SDK declaration in `__init__.py`. The backend resolves services for each authorized request and exposes the same read-only JSON API to both clients.
 
 ## Potential roadmap
 

@@ -23,32 +23,17 @@ import sys
 import threading
 import time
 import urllib.parse
-from contextlib import closing
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-try:
-    from fastapi import APIRouter, Depends, HTTPException, Query
-except Exception:  # Allows local syntax/import tests outside the dashboard.
-    class APIRouter:  # type: ignore
-        def __init__(self, *_args, **_kwargs):
-            pass
+from hermes_sdk.services import (
+    CURATED_MEMORY_DELIMITER, CuratedMemory, DashboardServices, Services, SessionInfo, SessionReader,
+)
 
-        def get(self, *_args, **_kwargs):
-            return lambda fn: fn
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-    def Depends(dependency=None, **_kwargs):  # type: ignore
-        return dependency
-
-    class HTTPException(Exception):  # type: ignore
-        def __init__(self, status_code: int, detail: str):
-            super().__init__(detail)
-            self.status_code = status_code
-            self.detail = detail
-
-    def Query(default=None, **_kwargs):  # type: ignore
-        return default
 
 async def _check_routed_profile(profile: Optional[str] = Query(None)):
     """Reject a named request if an older host did not bind it to that profile."""
@@ -63,11 +48,28 @@ async def _check_routed_profile(profile: Optional[str] = Query(None)):
         raise HTTPException(status_code=501, detail="Hermes did not route this request to the selected profile.")
 
 
-router = APIRouter(dependencies=[Depends(_check_routed_profile)])
+_request_services: ContextVar[Services] = ContextVar("memory_ui_dashboard_services")
+_routes = APIRouter(dependencies=[Depends(_check_routed_profile)])
 
 
-PLUGIN_VERSION = "0.8.1"
-ENTRY_DELIMITER = "\n§\n"
+class _DashboardBackend:
+    def build_router(self, services: DashboardServices) -> APIRouter:
+        async def bind_services():
+            token = _request_services.set(services.services)
+            try:
+                yield
+            finally:
+                _request_services.reset(token)
+
+        mounted = APIRouter(dependencies=[Depends(bind_services)])
+        mounted.include_router(_routes)
+        return mounted
+
+
+dashboard_backend = _DashboardBackend()
+
+
+PLUGIN_VERSION = "0.9.0"
 DEFAULT_MEMORY_LIMIT = 2200
 DEFAULT_USER_LIMIT = 1375
 DEFAULT_FACT_LIMIT = 500
@@ -165,12 +167,7 @@ def _safe_error(exc: BaseException | str) -> str:
 
 
 def _hermes_home() -> Path:
-    """Return active Hermes home, respecting profiles when available."""
-    try:
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home()).expanduser()
-    except Exception:
-        return Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser()
+    return _request_services.get().profile_home
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -178,11 +175,10 @@ def _read_yaml(path: Path) -> Dict[str, Any]:
         return {}
     try:
         try:
-            import yaml
+            from yaml import safe_load
         except ImportError:
-            # Newer Hermes runtimes provide their own YAML parser.
-            import hermes_yaml as yaml
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            from hermes_yaml import safe_load
+        data = safe_load(path.read_text(encoding="utf-8")) or {}
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -216,47 +212,16 @@ def _load_simple_env_file(path: Path) -> Dict[str, str]:
     return values
 
 
-def _env_value(key: str, default: str = "") -> str:
-    """Read an env-style value from the active profile's secret scope.
-
-    ``os.environ`` belongs to the dashboard's launch profile and must never
-    win while a request is routed to another profile. Hermes' secret resolver
-    is context-local and includes the selected profile's ``.env`` and external
-    secret sources. The local parser is retained only for compatibility with
-    older, single-profile Hermes releases that lack that resolver.
-    """
-    try:
-        from agent.secret_scope import get_secret
-    except ImportError:
-        value = os.environ.get(key)
-        if value not in (None, ""):
-            return str(value)
-        file_env = _load_simple_env_file(_hermes_home() / ".env")
-        return file_env.get(key, default)
-    value = get_secret(key, None)
-    return default if value in (None, "") else str(value)
+def _env_value(key: str, default: Any = "") -> Any:
+    # Never substitute the launch profile's environment for a routed request.
+    value = _request_services.get().secrets.get(key)
+    return default if value in (None, "") else value
 
 
 def _profile_child_env() -> Dict[str, str]:
-    """Build a credential-bearing child environment for the active profile.
+    from tools.environments.local import served_profile_child_env
 
-    Current Hermes scrubs the launch profile and overlays only the selected
-    profile's credentials. The fallback supports older single-profile hosts;
-    explicit cross-profile requests are already refused by the dependency on
-    those versions.
-    """
-    try:
-        from tools.environments.local import served_profile_child_env
-    except ImportError:
-        env = os.environ.copy()
-        for key, value in _load_simple_env_file(_hermes_home() / ".env").items():
-            env.setdefault(key, value)
-        env["HERMES_HOME"] = str(_hermes_home())
-        return env
-    return served_profile_child_env(
-        target_home=_hermes_home(),
-        inherit_credentials=True,
-    )
+    return served_profile_child_env(target_home=_hermes_home(), inherit_credentials=True)
 
 
 def _truthy(value: Any, default: bool = False) -> bool:
@@ -371,18 +336,12 @@ def _memory_limits(config: Dict[str, Any]) -> Dict[str, int]:
     return {"memory": memory_limit, "user": user_limit}
 
 
-def _parse_entries(raw: str) -> List[str]:
-    if not raw.strip():
-        return []
-    return [entry.strip() for entry in raw.split(ENTRY_DELIMITER) if entry.strip()]
-
-
-def _read_builtin_store(store_id: str, filename: str, label: str, limit: int) -> Dict[str, Any]:
+def _read_builtin_store(store_id: CuratedMemory, filename: str, label: str, limit: int) -> Dict[str, Any]:
     path = _hermes_home() / "memories" / filename
     try:
-        raw = path.read_text(encoding="utf-8") if path.exists() else ""
-        entries = _parse_entries(raw)
-        char_count = len(ENTRY_DELIMITER.join(entries)) if entries else 0
+        raw = _request_services.get().curated_memory(store_id)
+        entries = [entry.strip() for entry in raw.split(CURATED_MEMORY_DELIMITER) if entry.strip()]
+        char_count = len(CURATED_MEMORY_DELIMITER.join(entries))
         stat = path.stat() if path.exists() else None
         return {
             "id": store_id,
@@ -457,24 +416,27 @@ def _shape_session_message(message: Dict[str, Any], anchor_id: Optional[int] = N
 
 
 def _format_session_timestamp(value: Any) -> str:
+    if value is None:
+        return "unknown"
     try:
-        from tools.session_search_tool import _format_timestamp  # type: ignore
-
-        return _format_timestamp(value)
-    except Exception:
-        return str(value or "unknown")
+        return datetime.fromtimestamp(float(value)).strftime("%B %d, %Y at %I:%M %p")
+    except (ValueError, TypeError, OSError, OverflowError):
+        return str(value)
 
 
-def _session_lineage_root(backend: Any, session_id: str) -> str:
-    try:
-        from tools.session_search_tool import _resolve_to_parent  # type: ignore
-
-        root = _resolve_to_parent(backend, session_id)
-        if isinstance(root, tuple):
-            root = root[0]
-        return root if isinstance(root, str) and root else session_id
-    except Exception:
-        return session_id
+def _session_lineage_root(reader: SessionReader, session_id: str, cache: Dict[str, Optional[SessionInfo]]) -> str:
+    """SDK lineage() follows compression only; group delegated children too."""
+    visited = set()
+    current = session_id
+    while current not in visited:
+        visited.add(current)
+        if current not in cache:
+            cache[current] = reader.get(current)
+        info = cache[current]
+        if not info or not info.parent_session_id:
+            return current
+        current = info.parent_session_id
+    return session_id
 
 
 def _anchored_view(store: Any, session_id: str, message_id: Any) -> Dict[str, Any]:
@@ -506,22 +468,17 @@ def _anchored_view(store: Any, session_id: str, message_id: Any) -> Dict[str, An
 
 def _source_filtered_session_search(query: str, *, source: str, limit: int, sort: str) -> Dict[str, Any]:
     """Run source-aware session search without post-filtering a capped global result set."""
-    try:
-        from persistence_assembly import open_persistence_reader, profile_scope  # type: ignore
-    except ModuleNotFoundError as exc:
-        if exc.name != "persistence_assembly":
-            raise
-        from hermes_state import SessionDB  # type: ignore
+    from persistence_assembly import open_persistence_reader
 
-        with closing(SessionDB(db_path=_hermes_home() / "state.db", read_only=True)) as db:
-            return _search_sessions_by_source(db, query, source=source, limit=limit, sort=sort, legacy=True)
-    with open_persistence_reader(profile_scope().profile_dir) as store:
+    with open_persistence_reader(_hermes_home()) as store:
         return _search_sessions_by_source(store, query, source=source, limit=limit, sort=sort)
 
 
 def _search_sessions_by_source(
-    backend: Any, query: str, *, source: str, limit: int, sort: str, legacy: bool = False,
+    backend: Any, query: str, *, source: str, limit: int, sort: str,
 ) -> Dict[str, Any]:
+    from persistence.conversation.search import SearchSort
+
     filters = dict(
         query=query,
         source_filter=[source],
@@ -530,24 +487,22 @@ def _search_sessions_by_source(
         limit=SESSION_SEARCH_SCAN_LIMIT,
         offset=0,
     )
-    if legacy:
-        raw_results = backend.search_messages(sort=sort, **filters) or []
-    else:
-        from persistence.conversation.search import SearchSort  # type: ignore
 
-        raw_results = [
-            {"id": hit.message_id, "session_id": hit.session_id, "role": hit.role, "snippet": hit.snippet,
-             "source": hit.source, "model": hit.model, "session_started": hit.session_started}
-            for hit in backend.search.search_messages(
-                sort=SearchSort(sort),
-                fields=("id", "session_id", "role", "snippet", "source", "model", "session_started"),
-                **filters,
-            )
-        ]
+    raw_results = [
+        {"id": hit.message_id, "session_id": str(hit.session_id), "role": hit.role, "snippet": hit.snippet,
+         "source": hit.source, "model": hit.model, "session_started": hit.session_started}
+        for hit in backend.search.search_messages(
+            sort=SearchSort(sort),
+            fields=("id", "session_id", "role", "snippet", "source", "model", "session_started"),
+            **filters,
+        )
+    ]
+    reader = _request_services.get().sessions
+    metadata: Dict[str, Optional[SessionInfo]] = {}
     seen_sessions: Dict[str, Dict[str, Any]] = {}
     for row in raw_results:
         raw_sid = row.get("session_id") or ""
-        lineage_root = _session_lineage_root(backend, raw_sid)
+        lineage_root = _session_lineage_root(reader, raw_sid, metadata)
         if lineage_root not in seen_sessions:
             seen_sessions[lineage_root] = row
         if len(seen_sessions) >= limit:
@@ -558,29 +513,16 @@ def _search_sessions_by_source(
         hit_sid = match_info.get("session_id") or lineage_root
         msg_id = match_info.get("id")
         try:
-            view = (
-                backend.get_anchored_view(hit_sid, msg_id, window=5, bookend=3) if legacy
-                else _anchored_view(backend, hit_sid, msg_id)
-            )
+            view = _anchored_view(backend, hit_sid, msg_id)
         except Exception:
             continue
-        try:
-            if legacy:
-                session_meta = backend.get_session(hit_sid) or {}
-            else:
-                record = backend.sessions.get(hit_sid)
-                session_meta = {
-                    "started_at": record.started_at, "source": record.source,
-                    "model": record.model, "title": record.title,
-                } if record is not None else {}
-        except Exception:
-            session_meta = {}
+        record = metadata.get(hit_sid)
         entry: Dict[str, Any] = {
             "session_id": hit_sid,
-            "when": _format_session_timestamp(session_meta.get("started_at") or match_info.get("session_started")),
-            "source": session_meta.get("source") or match_info.get("source") or source,
-            "model": session_meta.get("model") or match_info.get("model") or "unknown",
-            "title": session_meta.get("title") or None,
+            "when": _format_session_timestamp(record.started_at if record else match_info.get("session_started")),
+            "source": (record.source if record else None) or match_info.get("source") or source,
+            "model": (record.model if record else None) or match_info.get("model") or "unknown",
+            "title": record.title if record else None,
             "matched_role": match_info.get("role"),
             "match_message_id": msg_id,
             "snippet": match_info.get("snippet") or "",
@@ -3082,7 +3024,7 @@ def _graphiti_search_payload(
     return base
 
 
-@router.get("/status")
+@_routes.get("/status")
 async def status() -> Dict[str, Any]:
     home = _hermes_home()
     config = _read_yaml(home / "config.yaml")
@@ -3189,14 +3131,14 @@ async def status() -> Dict[str, Any]:
     }
 
 
-@router.get("/builtin")
+@_routes.get("/builtin")
 async def builtin(memory_profile: Optional[str] = None) -> Dict[str, Any]:
     if (memory_profile or "").strip().lower() not in {"", "current"}:
         raise HTTPException(status_code=400, detail="Use Hermes' profile parameter; memory_profile is no longer supported.")
     return _builtin_payload()
 
 
-@router.get("/session-search")
+@_routes.get("/session-search")
 async def session_search_endpoint(
     query: str = Query(...),
     limit: int = Query(DEFAULT_SESSION_SEARCH_LIMIT, ge=1, le=MAX_SESSION_SEARCH_LIMIT),
@@ -3206,7 +3148,7 @@ async def session_search_endpoint(
     return _session_search_payload(query=query, limit=limit, sort=sort, source=source or None)
 
 
-@router.get("/holographic")
+@_routes.get("/holographic")
 async def holographic(
     limit: int = Query(DEFAULT_FACT_LIMIT, ge=1, le=MAX_FACT_LIMIT),
     category: Optional[str] = Query(None),
@@ -3216,7 +3158,7 @@ async def holographic(
     return _holographic_payload(limit=limit, category=category or None, min_trust=min_trust, search=search or None)
 
 
-@router.get("/mem0")
+@_routes.get("/mem0")
 async def mem0(
     limit: int = Query(DEFAULT_MEM0_LIMIT, ge=1, le=MAX_MEM0_LIMIT),
     search: Optional[str] = Query(None),
@@ -3224,7 +3166,7 @@ async def mem0(
     return _mem0_payload(limit=limit, search=search or None)
 
 
-@router.get("/honcho")
+@_routes.get("/honcho")
 async def honcho(
     limit: int = Query(DEFAULT_HONCHO_LIMIT, ge=1, le=MAX_HONCHO_LIMIT),
     search: Optional[str] = Query(None),
@@ -3232,7 +3174,7 @@ async def honcho(
     return _honcho_payload(limit=limit, search=search or None)
 
 
-@router.get("/byterover")
+@_routes.get("/byterover")
 async def byterover(
     limit: int = Query(DEFAULT_BYTEROVER_LIMIT, ge=1, le=MAX_BYTEROVER_LIMIT),
     search: Optional[str] = Query(None),
@@ -3240,7 +3182,7 @@ async def byterover(
     return _byterover_payload(limit=limit, search=search or None)
 
 
-@router.get("/byterover/query")
+@_routes.get("/byterover/query")
 async def byterover_query(
     query: str = Query(...),
     timeout: int = Query(DEFAULT_BYTEROVER_QUERY_TIMEOUT, ge=1, le=300),
@@ -3248,12 +3190,12 @@ async def byterover_query(
     return _byterover_query_payload(query=query, timeout=timeout)
 
 
-@router.get("/hindsight")
+@_routes.get("/hindsight")
 async def hindsight() -> Dict[str, Any]:
     return _hindsight_payload(mode="status")
 
 
-@router.get("/hindsight/contents")
+@_routes.get("/hindsight/contents")
 async def hindsight_contents(
     limit: int = Query(DEFAULT_HINDSIGHT_LIMIT, ge=1, le=MAX_HINDSIGHT_LIMIT),
     search: Optional[str] = Query(None),
@@ -3261,14 +3203,14 @@ async def hindsight_contents(
     return _hindsight_contents_payload(limit=limit, search=search or None)
 
 
-@router.get("/hindsight/document")
+@_routes.get("/hindsight/document")
 def hindsight_document(  # sync on purpose: FastAPI runs it in a threadpool so a slow Hindsight call does not block the event loop
     document_id: str = Query(..., min_length=1),
 ) -> Dict[str, Any]:
     return _hindsight_document_payload(document_id)
 
 
-@router.get("/hindsight/recall")
+@_routes.get("/hindsight/recall")
 async def hindsight_recall(
     query: str = Query(...),
     limit: int = Query(DEFAULT_HINDSIGHT_LIMIT, ge=1, le=MAX_HINDSIGHT_LIMIT),
@@ -3276,19 +3218,19 @@ async def hindsight_recall(
     return _hindsight_payload(query=query, limit=limit, mode="recall")
 
 
-@router.get("/hindsight/reflect")
+@_routes.get("/hindsight/reflect")
 async def hindsight_reflect(
     query: str = Query(...),
 ) -> Dict[str, Any]:
     return _hindsight_payload(query=query, limit=1, mode="reflect")
 
 
-@router.get("/mnemosyne")
+@_routes.get("/mnemosyne")
 async def mnemosyne() -> Dict[str, Any]:
     return _mnemosyne_contents_payload()
 
 
-@router.get("/mnemosyne/contents")
+@_routes.get("/mnemosyne/contents")
 async def mnemosyne_contents(
     limit: int = Query(DEFAULT_MNEMOSYNE_LIMIT, ge=1, le=MAX_MNEMOSYNE_LIMIT),
     search: Optional[str] = Query(None),
@@ -3296,7 +3238,7 @@ async def mnemosyne_contents(
     return _mnemosyne_contents_payload(limit=limit, search=search or None)
 
 
-@router.get("/mnemosyne/recall")
+@_routes.get("/mnemosyne/recall")
 async def mnemosyne_recall(
     query: str = Query(...),
     limit: int = Query(DEFAULT_MNEMOSYNE_LIMIT, ge=1, le=MAX_MNEMOSYNE_LIMIT),
@@ -3305,14 +3247,14 @@ async def mnemosyne_recall(
     return _mnemosyne_payload(query=query, limit=limit, temporal_weight=temporal_weight, mode="recall")
 
 
-@router.get("/mnemosyne/prefetch")
+@_routes.get("/mnemosyne/prefetch")
 async def mnemosyne_prefetch(
     query: str = Query(...),
 ) -> Dict[str, Any]:
     return _mnemosyne_payload(query=query, mode="prefetch")
 
 
-@router.get("/graphiti")
+@_routes.get("/graphiti")
 def graphiti_episodes(
     limit: int = Query(DEFAULT_GRAPHITI_LIMIT, ge=1, le=MAX_GRAPHITI_LIMIT),
     search: Optional[str] = Query(None),
@@ -3322,7 +3264,7 @@ def graphiti_episodes(
     return _graphiti_payload(limit=limit, search=search or None)
 
 
-@router.get("/graphiti/search")
+@_routes.get("/graphiti/search")
 def graphiti_search(
     query: str = Query(..., min_length=1),
     limit: int = Query(DEFAULT_GRAPHITI_LIMIT, ge=1, le=MAX_GRAPHITI_LIMIT),
@@ -3330,7 +3272,7 @@ def graphiti_search(
     return _graphiti_search_payload(query=query, limit=limit)
 
 
-@router.get("/snapshot")
+@_routes.get("/snapshot")
 async def snapshot(
     limit: int = Query(DEFAULT_FACT_LIMIT, ge=1, le=MAX_FACT_LIMIT),
     category: Optional[str] = Query(None),

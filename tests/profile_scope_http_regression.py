@@ -93,7 +93,37 @@ async def _main() -> None:
 
         plugin_api = _load_plugin_api()
         from hermes_cli.web_server_profiles import _config_profile_scope
+        from hermes_constants import get_hermes_home
+        from hermes_sdk.services import CURATED_MEMORY_DELIMITER
         from fastapi import Depends
+
+        class FakeServices:
+            memory_result = None
+
+            @property
+            def secrets(self):
+                from agent import secret_scope
+                return types.SimpleNamespace(get=secret_scope.get_secret)
+
+            @property
+            def profile_home(self):
+                return Path(get_hermes_home())
+
+            def curated_memory(self, target):
+                if target == "memory" and self.memory_result is not None:
+                    if isinstance(self.memory_result, Exception):
+                        raise self.memory_result
+                    return self.memory_result
+                filename = "MEMORY.md" if target == "memory" else "USER.md"
+                return (self.profile_home / "memories" / filename).read_text(encoding="utf-8")
+
+        class FakeDashboardServices:
+            @property
+            def services(self):
+                return FakeServices()
+
+        assert CURATED_MEMORY_DELIMITER == "\n§\n"
+        mounted = plugin_api.dashboard_backend.build_router(FakeDashboardServices())
 
         async def host_scope(profile: str | None = None):
             with _config_profile_scope(profile):
@@ -102,7 +132,7 @@ async def _main() -> None:
         cancel_entered = asyncio.Event()
         cancel_finished = asyncio.Event()
 
-        @plugin_api.router.get("/cancel-probe")
+        @mounted.get("/cancel-probe")
         async def cancel_probe():
             from agent.secret_scope import get_secret
             from hermes_constants import get_hermes_home
@@ -116,7 +146,7 @@ async def _main() -> None:
                 cancel_finished.set()
 
         app = FastAPI()
-        app.include_router(plugin_api.router, prefix="/api/plugins/hermes-memory-ui", dependencies=[Depends(host_scope)])
+        app.include_router(mounted, prefix="/api/plugins/hermes-memory-ui", dependencies=[Depends(host_scope)])
 
         async def get(path: str) -> httpx.Response:
             transport = httpx.ASGITransport(app=app)
@@ -152,6 +182,17 @@ async def _main() -> None:
             response = await client.get("/api/plugins/hermes-memory-ui/builtin?profile=default")
             response.raise_for_status()
             assert response.json()["stores"][0]["entries"] == ["profile-A"]
+
+            FakeServices.memory_result = ""
+            response = await client.get("/api/plugins/hermes-memory-ui/builtin?profile=other")
+            response.raise_for_status()
+            assert response.json()["stores"][0]["entries"] == []
+            FakeServices.memory_result = RuntimeError("SDK read failed")
+            response = await client.get("/api/plugins/hermes-memory-ui/builtin?profile=other")
+            response.raise_for_status()
+            assert response.json()["stores"][0]["entries"] == []
+            assert response.json()["stores"][0]["error"] == "SDK read failed"
+            FakeServices.memory_result = None
 
         assert observed == [
             ["profile-A"],

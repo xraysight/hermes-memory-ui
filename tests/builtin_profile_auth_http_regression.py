@@ -32,6 +32,7 @@ def _profile(home: Path, marker: str, consent: str) -> None:
     (home / "memories" / "MEMORY.md").write_text(marker, encoding="utf-8")
     (home / "memories" / "USER.md").write_text(f"user-{marker}", encoding="utf-8")
     (home / "profile.yaml").write_text(f"bot_title: {marker}\n", encoding="utf-8")
+    (home / ".env").write_text(f"MEM0_USER_ID={marker}\nMEM0_API_KEY=secret-{marker}\n", encoding="utf-8")
     (home / "config.yaml").write_text(
         f"plugins:\n  {consent}: [{PLUGIN}]\n" if consent else "plugins: {}\n",
         encoding="utf-8",
@@ -86,7 +87,8 @@ async def _main() -> None:
         _profile(unconsented, "UNCONSENTED-PRIVATE", "")
         for target in (home, other, denied, unconsented):
             shutil.copytree(ROOT / "dashboard", target / "plugins" / PLUGIN / "dashboard")
-            shutil.copyfile(ROOT / "plugin.yaml", target / "plugins" / PLUGIN / "plugin.yaml")
+            for name in ("plugin.yaml", "__init__.py"):
+                shutil.copyfile(ROOT / name, target / "plugins" / PLUGIN / name)
         sys.path.insert(0, str(source))
         ids = _seed_sessions(home, "A-PRIVATE")
         assert _seed_sessions(other, "B-PRIVATE") == ids
@@ -141,6 +143,12 @@ async def _main() -> None:
             assert response.status_code == 403, (response.status_code, response.text)
             owner = {"X-Hermes-Session-Token": web._SESSION_TOKEN}
             assert entries(await client.get(f"{BASE}?profile=other", headers=owner)) == ["B-PRIVATE"]
+            for profile, marker in (("other", "B-PRIVATE"), ("default", "A-PRIVATE")):
+                response = await client.get(f"/api/plugins/{PLUGIN}/status?profile={profile}", headers=owner)
+                assert response.status_code == 200, response.text
+                assert response.json()["mem0"]["user_id"] == marker
+                assert response.json()["mem0"]["api_key_present"] is True
+                assert "secret-" not in response.text
             for name in ("denied", "unconsented"):
                 response = await client.get(f"{BASE}?profile={name}", headers=owner)
                 assert response.status_code == 404, (name, response.status_code, response.text)

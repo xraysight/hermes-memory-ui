@@ -11,12 +11,28 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: hermes-memory-ui
+    env:
+      PYTHONPATH: ${{ github.workspace }}/hermes-agent
+      HERMES_HOME: ${{ github.workspace }}/test-home
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
+          path: hermes-memory-ui
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the minimum supported Hermes SDK
+        uses: actions/checkout@v6
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 064c0c9df2d1df27a813b5978bcd11fd757dcb2d # v1.1.0
+          path: hermes-agent
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -48,5 +64,15 @@ jobs:
       - name: Run Desktop VM harness
         run: node --experimental-vm-modules tests/desktop_plugin_smoke.mjs desktop/plugin.js
 
+      - name: Check SDK declaration and manifest
+        run: |
+          uv venv --python 3.12
+          uv pip install -r tests/requirements.txt
+          .venv/bin/python -m hermes_cli.main plugins manifest . --check
+          .venv/bin/python -m hermes_cli.main plugins validate . --require-sdk
+
       - name: Run pytest
-        run: uv run --with pytest==9.1.1 --with pyyaml==6.0.3 python -m pytest -q
+        env:
+          HERMES_AGENT_SOURCE: ${{ github.workspace }}/hermes-agent
+          HERMES_HOST_PYTHON: ${{ github.workspace }}/hermes-memory-ui/.venv/bin/python
+        run: .venv/bin/python -m pytest -q -rs

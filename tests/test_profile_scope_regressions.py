@@ -26,6 +26,8 @@ def load_plugin_api(monkeypatch, tmp_path):
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    services = types.SimpleNamespace(profile_home=tmp_path, curated_memory=lambda target: "", secrets={})
+    module._request_services = contextvars.ContextVar("test_services", default=services)
     return module
 
 
@@ -64,37 +66,48 @@ def test_builtin_legacy_selector_cannot_return_wrong_memory(monkeypatch, tmp_pat
     assert asyncio.run(module.builtin("current"))["hermes_home"] == str(tmp_path)
 
 
+def test_sdk_router_binds_only_during_requests(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    import httpx
+    from hermes_sdk.services import CURATED_MEMORY_DELIMITER
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    module._request_services = contextvars.ContextVar("request_services")
+    services = types.SimpleNamespace(profile_home=tmp_path, curated_memory=lambda target: target)
+    dashboard = types.SimpleNamespace(services=services)
+    app = FastAPI()
+    app.include_router(module.dashboard_backend.build_router(dashboard))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/builtin")).json()["stores"][0]["entries"] == ["memory"]
+            dashboard.services = types.SimpleNamespace(
+                profile_home=tmp_path / "other", curated_memory=lambda target: f"one{CURATED_MEMORY_DELIMITER}two",
+            )
+            data = (await client.get("/builtin")).json()
+            assert data["hermes_home"] == str(tmp_path / "other")
+            assert data["stores"][0]["entries"] == ["one", "two"]
+        with pytest.raises(LookupError):
+            module._hermes_home()
+
+    asyncio.run(exercise())
+
+
 def test_secret_resolution_is_scoped_and_fails_closed(monkeypatch, tmp_path):
     module = load_plugin_api(monkeypatch, tmp_path)
     monkeypatch.setenv("MEM0_API_KEY", "launch-key")
-    calls = []
-    secret_scope = types.ModuleType("agent.secret_scope")
-
-    def get_secret(name, default=None):
-        calls.append((name, default))
-        return "scoped-key"
-
-    secret_scope.get_secret = get_secret
-    install_module(monkeypatch, "agent.secret_scope", secret_scope)
+    (tmp_path / ".env").write_text("MEM0_API_KEY=file-key\n", encoding="utf-8")
+    services = module._request_services.get()
+    assert module._env_value("MEM0_API_KEY") == ""
+    services.secrets["MEM0_API_KEY"] = "scoped-key"
     assert module._env_value("MEM0_API_KEY") == "scoped-key"
-    assert calls == [("MEM0_API_KEY", None)]
 
-    def unavailable_secret(_name, _default=None):
+    def unavailable_secret(_name):
         raise RuntimeError("scope is missing")
 
-    secret_scope.get_secret = unavailable_secret
+    services.secrets = types.SimpleNamespace(get=unavailable_secret)
     with pytest.raises(RuntimeError, match="scope is missing"):
         module._env_value("MEM0_API_KEY")
-
-
-def test_old_host_env_fallback_preserves_single_profile_precedence(monkeypatch, tmp_path):
-    module = load_plugin_api(monkeypatch, tmp_path)
-    (tmp_path / ".env").write_text("MEM0_API_KEY=file-key\n", encoding="utf-8")
-    monkeypatch.setenv("MEM0_API_KEY", "launch-key")
-    unavailable = types.ModuleType("agent.secret_scope")
-    install_module(monkeypatch, "agent.secret_scope", unavailable)
-
-    assert module._env_value("MEM0_API_KEY") == "launch-key"
 
 
 def test_profile_child_env_delegates_to_host_boundary(monkeypatch, tmp_path):

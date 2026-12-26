@@ -41,7 +41,7 @@ Returns parsed built-in memory stores:
 - `memory` from `$HERMES_HOME/memories/MEMORY.md`
 - `user` from `$HERMES_HOME/memories/USER.md`
 
-Entries are split on Hermes' built-in delimiter §.
+The backend reads each store through the profile's `Services.curated_memory` and splits entries on the SDK delimiter. If Hermes returns empty content (including when built-in memory is disabled), the backend does not bypass that decision by reading the file directly.
 
 The response includes entry count, char count, configured/default char limits, usage percentage, file path, and modified timestamp.
 
@@ -49,7 +49,7 @@ To inspect another profile on the same backend, use `/builtin?profile=<name>`. H
 
 ### GET `/session-search`
 
-Runs an explicit read-only search over previous Hermes sessions through Hermes' built-in `session_search` tool. This endpoint is not called from `/snapshot` or page load; the UI calls it only after the user submits a query.
+Runs an explicit read-only search over previous Hermes sessions. Unfiltered queries use Hermes' `session_search` tool. Source-filtered queries use the persistence reader for filtering before the limit, sorting and message windows, and the SDK for session metadata. This endpoint is not called from `/snapshot` or page load; the UI calls it only after the user submits a query.
 
 Query parameters:
 
