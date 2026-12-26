@@ -57,6 +57,7 @@ const reactValues = {
   Fragment: Symbol.for('react.fragment'),
   useEffect: () => {},
   useMemo: fn => fn(),
+  useRef: value => ({ current: value }),
   useState: initial => stateHook(initial)
 }
 
@@ -179,6 +180,8 @@ await api.reflectHindsight('summarize dashboard')
 await api.getMnemosyneContents({ search: 'dashboard', limit: 100 })
 await api.recallMnemosyne('remember dashboard', 100, 0.8)
 await api.prefetchMnemosyne('inject dashboard')
+await api.getGraphitiContents({ search: 'dashboard', limit: 50 })
+await api.searchGraphiti({ query: 'dashboard', limit: 25 })
 
 const visibleProviders = visibleProviderKeys({
   holographic: { provider_configured: true },
@@ -230,6 +233,14 @@ const operationOptions = {
     query: '  release plan  ',
     limit: 100,
     temporalWeight: 0.8
+  }),
+  graphitiContents: buildProviderOperationOptions('graphiti', 'contents', {
+    query: '  release plan  ',
+    limit: 50
+  }),
+  graphitiSearch: buildProviderOperationOptions('graphiti', 'search', {
+    query: '  release plan  ',
+    limit: 25
   })
 }
 
@@ -531,9 +542,43 @@ for (const locale of ['en', 'zh', 'pl']) {
 }
 const documentRetryChecks = { errorResponseRetried: true, loadedDocumentReused: true }
 
+// Graphiti search keeps partial results when only one lookup fails, showing the
+// error alongside them; other providers still replace the view on error.
+const OperationResult = module.namespace.OperationResult
+assert.equal(typeof OperationResult, 'function')
+stateHook = initial => [initial, () => {}]
+mutationHook = () => ({ mutate: () => {}, isPending: false, error: null, data: null })
+const partialSearch = {
+  error: 'nodes: entities lookup failed',
+  facts: [{ id: 'f1', type: 'fact', title: 'USES', content: 'Hermes uses Graphiti' }],
+  nodes: []
+}
+const partialTree = expand(OperationResult({
+  mutation: { data: partialSearch, isPending: false, error: null },
+  provider: 'graphiti',
+  kind: 'search',
+  t: key => key,
+  api: {}
+}))
+assert.match(textContent(partialTree), /Hermes uses Graphiti/)
+const partialError = find(partialTree, node => node.type === sdkValues.ErrorState)
+assert.ok(partialError)
+assert.match(String(partialError.props.description), /nodes: entities lookup failed/)
+const errorOnlyTree = expand(OperationResult({
+  mutation: { data: { error: 'provider failed' }, isPending: false, error: null },
+  provider: 'hindsight',
+  kind: 'contents',
+  t: key => key,
+  api: {}
+}))
+assert.ok(find(errorOnlyTree, node => node.type === sdkValues.ErrorState))
+assert.doesNotMatch(textContent(errorOnlyTree), /facts/)
+const graphitiPartialChecks = { partialResultsShown: true, errorShownWithResults: true }
+
 process.stdout.write(JSON.stringify({
   builtinProfileChecks,
   documentRetryChecks,
+  graphitiPartialChecks,
   connectionScopeChecks,
   defaultFilters,
   i18nLocales: Object.keys(localeBundles ?? {}).sort(),

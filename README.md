@@ -36,6 +36,10 @@ Current scope:
   * ByteRover memory:
     + read-only ByteRover CLI (`brv`) project status and registered locations
     + explicit BM25 search and optional query/synthesis action; no curate/write flow
+  * Graphiti memory:
+    + read-only view of a Graphiti MCP server configured for the `graphiti-mcp-memory` provider
+    + recent episodes (`get_episodes`), explicit semantic fact search (`search_memory_facts`) and entity search (`search_nodes`)
+    + no add/delete/clear/build/summarize calls; the Graphiti MCP endpoint is queried only through its MCP tools
 
 This plugin is intentionally read-only. It does not add, edit, replace, or remove memories. That is deliberate: writes should go through Hermes' `memory` and `fact_store` tools or provider classes so validation, locking, mirroring, FTS, HRR vectors, and memory-bank maintenance are preserved.
 
@@ -185,7 +189,7 @@ uv run --with pytest==9.1.1 --with pyyaml==6.0.3 python -m pytest -q
 Both interfaces expose the same configured providers, snapshot filters, visible data, and explicit provider operations, although each uses controls native to its host:
 
 - Snapshot `search` and `limit` apply across providers; `category` and `min_trust` apply only to Holographic facts.
-- Hindsight exposes contents, recall, and reflect. Mnemosyne exposes contents, recall with temporal weight, and prefetch preview. ByteRover exposes snapshot search and explicit query/synthesis.
+- Hindsight exposes contents, recall, and reflect. Mnemosyne exposes contents, recall with temporal weight, and prefetch preview. ByteRover exposes snapshot search and explicit query/synthesis. Graphiti exposes recent episodes plus semantic fact/entity search.
 - Session search is always user-triggered and supports a source filter. Desktop also exposes newest/oldest sorting; Dashboard currently submits newest-first.
 - Dashboard and Desktop both call the same query-only endpoints. Neither interface exposes provider retain, remember, curate, update, or delete operations.
 
@@ -200,6 +204,7 @@ Top summary:
 - Mnemosyne episode count only when the `mnemosyne` view is selected
 - Hindsight bank/status only when the `hindsight` view is selected
 - ByteRover registered location count only when the `byterover` view is selected
+- Graphiti group only when the `graphiti` view is selected
 
 Built-in memory section:
 
@@ -276,6 +281,31 @@ ByteRover memory section, displayed when the `byterover` view is selected:
 - explicit BM25 `Search / refresh` action through `brv search --format json`
 - explicit `Run query` action through `brv query --format json`
 - no `curate`, `review approve`, version-control, sync, or write endpoints
+
+Graphiti memory section, displayed when the `graphiti` view is selected:
+
+- whether the view is selected, and the wrapper name when it is shown through an alias
+- MCP endpoint URL (secrets redacted), `group_id`, and whether the MCP Python SDK is available
+- recent episodes loaded automatically through `get_episodes` (up to the selected limit, max 100 per request), with an optional substring filter and a manual reload action
+- explicit semantic search through `search_memory_facts` and `search_nodes`; invalidated/expired facts are tagged so stale edges are recognizable
+- no add, delete, clear, community-build, or summary calls
+
+## Graphiti configuration
+
+The view reads the same settings as the `graphiti-mcp-memory` memory provider:
+
+```yaml
+memory:
+  provider: graphiti-mcp-memory
+  graphiti-mcp-memory:
+    url: https://graphiti.example.com/mcp
+    group_id: shared        # optional; defaults to hermes-<profile>
+    timeout: 30           # optional; seconds for a single MCP request
+```
+
+`GRAPHITI_API_KEY` (in the active profile's `.env`) is sent as a bearer token when present; it is never returned to the UI. Wrapping providers can show this view through `plugins.hermes-memory-ui.provider_aliases`. The backend needs the MCP Python SDK (`mcp`) in the serving Hermes environment and reaches the endpoint with the standard Streamable HTTP transport. All routes are read-only and call only `get_episodes`, `search_memory_facts`, and `search_nodes`.
+
+The view reads this section directly, like the other provider views; it does not import or execute the provider plugin during `status`/`snapshot` reads. `url` is normalized the way the provider documents: `/mcp` is appended to the URL *path* (and a trailing slash removed) while query parameters and fragments are preserved untouched. `group_id` defaults to the provider's per-profile `hermes-<profile>` namespace. `timeout` applies to interactive view requests only (default 30 s). The Graphiti view participates in `plugins.hermes-memory-ui.provider_aliases` through the same resolution helpers as the other views: it is activated only by `memory.provider: graphiti-mcp-memory` or an explicitly configured wrapper alias (not by the independent `graphiti` provider), and aliases for names that are already supported providers are ignored.
 
 ## Holographic DB path resolution
 
@@ -386,7 +416,7 @@ plugins:
       my-wrapped-hindsight: hindsight
 ```
 
-Only this plugin reads `provider_aliases`; Hermes still loads the provider named in `memory.provider`, and `/status` still reports that name as `memory_provider`. The target must be one of `holographic`, `mem0`, `honcho`, `mnemosyne`, `hindsight` or `byterover`; other entries are ignored. A supported provider name always shows its own view, so an alias whose key is a supported name (for example `mem0: hindsight`) is ignored.
+Only this plugin reads `provider_aliases`; Hermes still loads the provider named in `memory.provider`, and `/status` still reports that name as `memory_provider`. The target must be one of `holographic`, `mem0`, `honcho`, `mnemosyne`, `hindsight`, `byterover`, or `graphiti`; other entries are ignored. The Graphiti view is backed by the `graphiti-mcp-memory` provider (targeting either `graphiti` or `graphiti-mcp-memory` works), and the catalog's independent `graphiti` provider is a different provider: `memory.provider: graphiti` does not activate the view unless explicitly mapped through `provider_aliases`. A supported provider name always shows its own view, so an alias whose key is a supported name (for example `mem0: hindsight`) is ignored.
 
 The mapped view is a view of the wrapped provider, not of the active provider:
 

@@ -22,14 +22,14 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
 const VERSION = '0.8.1'
 const PLUGIN_ID = 'hermes-memory-ui'
 const PLUGIN_NAME = 'Hermes Memory UI'
 const PLUGIN_ROUTE = '/memory'
-const PROVIDER_KEYS = ['holographic', 'mem0', 'honcho', 'mnemosyne', 'hindsight', 'byterover']
+const PROVIDER_KEYS = ['holographic', 'mem0', 'honcho', 'mnemosyne', 'hindsight', 'byterover', 'graphiti']
 const MUTED = { color: 'var(--ui-text-secondary)' }
 const BORDER = { borderColor: 'var(--ui-stroke-secondary)' }
 export const QUERY_CONTROL_CONFIG = {
@@ -49,6 +49,10 @@ export const QUERY_CONTROL_CONFIG = {
   },
   byterover: {
     queryTimeout: 60
+  },
+  graphiti: {
+    defaultLimit: 25,
+    limitOptions: [10, 25, 50, 100]
   },
   session: {
     defaultLimit: 3,
@@ -181,7 +185,15 @@ const bundles = {
     charsUsed: (used, maximum) => `${used} / ${maximum} characters`,
     percentUsed: value => `${value}% used`,
     factNumber: value => `Fact #${value}`,
-    resultNumber: value => `Result #${value}`
+    resultNumber: value => `Result #${value}`,
+    episodes: 'Episodes',
+    episode: 'Episode',
+    fact: 'Fact',
+    entity: 'Entity',
+    group: 'Group',
+    endpoint: 'MCP endpoint',
+    graphitiHint: 'Episode filter applies to the fetched recent episodes; facts and entities use Graphiti semantic search.',
+    graphitiSearch: 'Search facts & entities'
   },
   zh: {
     title: '记忆',
@@ -287,6 +299,14 @@ const bundles = {
     percentUsed: value => `已用 ${value}%`,
     factNumber: value => `事实 #${value}`,
     resultNumber: value => `结果 #${value}`,
+    episodes: '记忆条目',
+    episode: '条目',
+    fact: '事实',
+    entity: '实体',
+    group: '分组',
+    endpoint: 'MCP 端点',
+    graphitiHint: '条目筛选作用于已拉取的最近记录；事实与实体走 Graphiti 语义检索。',
+    graphitiSearch: '检索事实与实体'
   },
   pl: {
     title: 'Pamięć',
@@ -391,7 +411,15 @@ const bundles = {
     charsUsed: (used, maximum) => `${used} / ${maximum} znaków`,
     percentUsed: value => `Wykorzystano ${value}%`,
     factNumber: value => `Fakt #${value}`,
-    resultNumber: value => `Wynik #${value}`
+    resultNumber: value => `Wynik #${value}`,
+    episodes: 'Epizody',
+    episode: 'Epizod',
+    fact: 'Fakt',
+    entity: 'Encja',
+    group: 'Grupa',
+    endpoint: 'Endpoint MCP',
+    graphitiHint: 'Filtr epizodów dotyczy pobranych ostatnich wpisów; fakty i encje korzystają z wyszukiwania semantycznego Graphiti.',
+    graphitiSearch: 'Szukaj faktów i encji'
   }
 }
 
@@ -452,6 +480,15 @@ export function buildProviderOperationOptions(provider, kind, controls = {}) {
     if (kind === 'recall') return { query, limit, temporalWeight }
     if (kind === 'prefetch') return { query }
   }
+  if (provider === 'graphiti') {
+    const limit = selectedOption(
+      controls.limit,
+      QUERY_CONTROL_CONFIG.graphiti.limitOptions,
+      QUERY_CONTROL_CONFIG.graphiti.defaultLimit
+    )
+    if (kind === 'contents') return { search: query, limit }
+    if (kind === 'search') return { query, limit }
+  }
   throw new Error(`Unsupported ${provider} operation: ${kind}`)
 }
 
@@ -489,7 +526,9 @@ export function createMemoryApi(ctx) {
       limit,
       temporal_weight: temporalWeight
     }, 120_000),
-    prefetchMnemosyne: query => get('/mnemosyne/prefetch', { query }, 120_000)
+    prefetchMnemosyne: query => get('/mnemosyne/prefetch', { query }, 120_000),
+    getGraphitiContents: options => get('/graphiti', options, 60_000),
+    searchGraphiti: options => get('/graphiti/search', options, 60_000)
   }
 }
 
@@ -1471,13 +1510,16 @@ function MnemosyneSnapshot({ data, t }) {
   })
 }
 
-function OperationResult({ mutation, provider, kind, t, api }) {
+export function OperationResult({ mutation, provider, kind, t, api }) {
   if (!mutation) return null
   if (mutation.isPending) return jsx(LoadingLine, { label: t('loading') })
   if (mutation.error) return jsx(ErrorNotice, { error: mutation.error, t })
   const data = mutation.data
   if (data === undefined || data === null) return null
-  if (data?.error) return jsx(ErrorNotice, { error: data.error, t })
+  // Graphiti responses can carry partial results (facts OR entities) alongside
+  // an error from the other lookup; show both instead of hiding the results.
+  const partial = provider === 'graphiti' && (kind === 'contents' || kind === 'search')
+  if (data?.error && !partial) return jsx(ErrorNotice, { error: data.error, t })
 
   let content = null
   if (provider === 'hindsight' && kind === 'contents') {
@@ -1496,6 +1538,14 @@ function OperationResult({ mutation, provider, kind, t, api }) {
       : jsx(EmptyState, { title: t('operationEmpty') })
   } else if (provider === 'mnemosyne' && kind === 'contents') {
     content = jsx(MnemosyneSnapshot, { data, t })
+  } else if (provider === 'graphiti' && (kind === 'contents' || kind === 'search')) {
+    content = jsxs('div', {
+      className: 'space-y-3',
+      children: [
+        data?.error ? jsx(ErrorNotice, { error: data.error, t }) : null,
+        jsx(GraphitiSnapshot, { data, t })
+      ]
+    })
   } else if (provider === 'mnemosyne' && kind === 'recall') {
     content = jsx(Collection, { items: data?.results, title: t('results'), t, kind: t('result') })
   } else if (provider === 'mnemosyne' && kind === 'prefetch') {
@@ -1685,6 +1735,114 @@ function MnemosyneProvider({ data, api, t }) {
   })
 }
 
+function GraphitiSnapshot({ data, t }) {
+  return jsxs('div', {
+    className: 'space-y-4',
+    children: [
+      Array.isArray(data?.facts) ? jsx(Collection, { items: data.facts, title: t('facts'), t, kind: t('fact') }) : null,
+      Array.isArray(data?.nodes) ? jsx(Collection, { items: data.nodes, title: t('entities'), t, kind: t('entity') }) : null,
+      Array.isArray(data?.episodes) ? jsx(Collection, {
+        items: data.episodes,
+        title: data?.has_more ? `${t('episodes')} (${t('shown')} ${finite(data?.episode_count)}\u2026)` : t('episodes'),
+        t,
+        kind: t('episode')
+      }) : null
+    ]
+  })
+}
+
+function GraphitiActions({ api, t }) {
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(QUERY_CONTROL_CONFIG.graphiti.defaultLimit)
+  const resultRef = useRef(null)
+  const contents = useMutation({
+    mutationFn: options => api.getGraphitiContents(options)
+  })
+  const search = useMutation({
+    mutationFn: options => api.searchGraphiti(options)
+  })
+  const loadContents = () => contents.mutate(buildProviderOperationOptions('graphiti', 'contents', { query, limit }))
+  useEffect(() => {
+    contents.mutate(buildProviderOperationOptions('graphiti', 'contents', {
+      query: '',
+      limit: QUERY_CONTROL_CONFIG.graphiti.defaultLimit
+    }))
+  }, [])
+  // Bring the result card into view: the episode list auto-loads above it and
+  // can push search results below the fold, which reads as "nothing happened".
+  useEffect(() => {
+    if (search.data && resultRef.current && typeof resultRef.current.scrollIntoView === 'function') {
+      resultRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [search.data])
+  return jsxs('div', {
+    className: 'space-y-3 rounded-md border p-3',
+    style: BORDER,
+    children: [
+      jsx('p', { className: 'text-xs', style: MUTED, children: t('graphitiHint') }),
+      jsxs('div', {
+        className: 'flex flex-wrap items-end gap-2',
+        children: [
+          jsx(Field, {
+            label: t('queryContentFilter'),
+            children: jsx(Input, {
+              value: query,
+              onChange: event => setQuery(event.target.value),
+              placeholder: t('queryContentPlaceholder')
+            })
+          }),
+          jsx(Field, {
+            label: t('limit'),
+            children: jsx(NativeSelect, {
+              value: limit,
+              onValueChange: value => setLimit(Number(value)),
+              placeholder: String(QUERY_CONTROL_CONFIG.graphiti.defaultLimit),
+              options: QUERY_CONTROL_CONFIG.graphiti.limitOptions.map(value => ({ value, label: String(value) }))
+            })
+          })
+        ]
+      }),
+      jsxs('div', {
+        className: 'flex flex-wrap gap-2',
+        children: [
+          jsx(Button, {
+            onClick: () => search.mutate(buildProviderOperationOptions('graphiti', 'search', { query, limit })),
+            disabled: !query.trim() || search.isPending,
+            children: t('graphitiSearch')
+          }),
+          jsx(Button, {
+            onClick: loadContents,
+            disabled: contents.isPending,
+            children: t('loadContents')
+          })
+        ]
+      }),
+      jsx('div', { ref: resultRef, children: jsx(OperationResult, { mutation: search, provider: 'graphiti', kind: 'search', t, api }) }),
+      jsx(OperationResult, { mutation: contents, provider: 'graphiti', kind: 'contents', t, api })
+    ]
+  })
+}
+
+export function GraphitiProvider({ data, api, t }) {
+  return jsx(ProviderShell, {
+    data,
+    name: 'Graphiti',
+    t,
+    path: data?.config_path,
+    stats: [
+      { label: t('group'), value: display(data?.group_id, t), hint: 'group_id' },
+      { label: 'MCP', value: data?.mcp_available ? t('available') : t('unavailable'), hint: data?.url },
+      { label: 'API key', value: data?.api_key_present ? t('yes') : t('no'), hint: 'GRAPHITI_API_KEY' },
+      { label: t('status'), value: data?.provider_configured ? t('configured') : t('unavailable'), hint: t('readOnly') }
+    ],
+    statusRows: [
+      { label: t('endpoint'), value: data?.url },
+      { label: t('group'), value: data?.group_id }
+    ],
+    actions: jsx(GraphitiActions, { api, t })
+  })
+}
+
 function HindsightProvider({ data, api, t }) {
   return jsx(ProviderShell, {
     data,
@@ -1809,6 +1967,7 @@ function ProviderView({ provider, snapshot, api, t }) {
   if (provider === 'mem0') return jsx(Mem0Provider, { data, t })
   if (provider === 'honcho') return jsx(HonchoProvider, { data, t })
   if (provider === 'mnemosyne') return jsx(MnemosyneProvider, { data, api, t })
+  if (provider === 'graphiti') return jsx(GraphitiProvider, { data, api, t })
   if (provider === 'hindsight') return jsx(HindsightProvider, { data, api, t })
   if (provider === 'byterover') return jsx(ByteRoverProvider, { data, api, t })
   return jsx(GenericProvider, { provider, data, t })

@@ -3,7 +3,7 @@
 Mounted by Hermes at /api/plugins/hermes-memory-ui/.
 
 Read-only inspection covers built-in memory files, holographic memory, Mem0,
-Honcho, Mnemosyne, Hindsight, and ByteRover provider state. No mutation
+Honcho, Mnemosyne, Hindsight, ByteRover, and Graphiti (via its MCP server) provider state. No mutation
 endpoints are exposed intentionally. Memory writes should go through Hermes'
 memory/fact_store tools or provider classes so validation, locking, FTS/HRR
 maintenance, and provider-specific semantics are preserved.
@@ -83,6 +83,11 @@ MAX_MNEMOSYNE_LIMIT = 100
 DEFAULT_BYTEROVER_LIMIT = 10
 MAX_BYTEROVER_LIMIT = 50
 DEFAULT_BYTEROVER_QUERY_TIMEOUT = 60
+DEFAULT_GRAPHITI_LIMIT = 25
+MAX_GRAPHITI_LIMIT = 100
+GRAPHITI_PROVIDER_NAME = "graphiti-mcp-memory"
+GRAPHITI_API_KEY_ENV = "GRAPHITI_API_KEY"
+GRAPHITI_DEFAULT_TIMEOUT = 30.0
 DEFAULT_SESSION_SEARCH_LIMIT = 3
 MAX_SESSION_SEARCH_LIMIT = 10
 SESSION_SEARCH_SCAN_LIMIT = 50
@@ -275,6 +280,17 @@ def _dig(data: Dict[str, Any], *keys: str, default: Any = None) -> Any:
 
 KNOWN_MEMORY_PROVIDERS = ("holographic", "mem0", "honcho", "mnemosyne", "hindsight", "byterover")
 
+# View names that a provider (directly, through its native provider name, or
+# through ``provider_aliases``) can activate. Usually a view name is also the
+# provider's registration name. The Graphiti view is different: its provider
+# registers as ``graphiti-mcp-memory`` (see NATIVE_PROVIDER_NAMES) and the
+# catalog also ships an unrelated ``graphiti`` provider, so the bare name is
+# only an alias target and never activates the view by itself.
+PROVIDER_VIEWS = KNOWN_MEMORY_PROVIDERS + ("graphiti",)
+
+# Provider registration names whose view has a different name.
+NATIVE_PROVIDER_NAMES = {"graphiti-mcp-memory": "graphiti"}
+
 
 def _memory_provider(config: Dict[str, Any]) -> Optional[str]:
     """Return the memory provider whose view should be shown.
@@ -289,16 +305,27 @@ def _memory_provider(config: Dict[str, Any]) -> Optional[str]:
 
     A supported provider name always shows its own view, so an alias is only
     looked up for names without one. Aliases that do not point to a supported
-    provider are ignored.
+    view are ignored. A provider registered under a view name without being
+    that view's provider (for example the independent ``graphiti`` provider)
+    activates no view.
     """
     provider = _dig(config, "memory", "provider", default=None)
-    if not isinstance(provider, str) or provider in KNOWN_MEMORY_PROVIDERS:
+    if not isinstance(provider, str):
         return provider
+    if provider in KNOWN_MEMORY_PROVIDERS:
+        return provider
+    native_view = NATIVE_PROVIDER_NAMES.get(provider)
+    if native_view in PROVIDER_VIEWS:
+        return native_view
     aliases = _dig(config, "plugins", "hermes-memory-ui", "provider_aliases", default={})
     if isinstance(aliases, dict):
         target = aliases.get(provider)
-        if isinstance(target, str) and target.strip().lower() in KNOWN_MEMORY_PROVIDERS:
-            return target.strip().lower()
+        if isinstance(target, str):
+            target_view = NATIVE_PROVIDER_NAMES.get(target.strip(), target.strip().lower())
+            if target_view in PROVIDER_VIEWS:
+                return target_view
+    if provider in PROVIDER_VIEWS:
+        return None
     return provider
 
 
@@ -306,11 +333,14 @@ def _provider_mapped_from(config: Dict[str, Any], view: str) -> Optional[str]:
     """Return the configured wrapper name when ``view`` is shown through an alias.
 
     ``None`` means the view is not shown, or is shown because ``memory.provider``
-    names it directly. The UI uses this to label an aliased view as shown via
-    the wrapper rather than as the active provider.
+    names it directly (or through its own native provider name). The UI uses
+    this to label an aliased view as shown via the wrapper rather than as the
+    active provider.
     """
     provider = _dig(config, "memory", "provider", default=None)
     if isinstance(provider, str) and provider != view and _memory_provider(config) == view:
+        if NATIVE_PROVIDER_NAMES.get(provider) == view:
+            return None
         return provider
     return None
 
@@ -2666,6 +2696,392 @@ def _byterover_query_payload(
     return base
 
 
+# Graphiti (mode: read-only). The Graphiti MCP server exposes episodes, facts
+# (entity edges) and entity nodes over Streamable HTTP. The plugin never calls
+# mutating tools (add_memory, add_triplet, delete_episode, delete_entity_edge,
+# clear_graph, build_communities, summarize_saga).
+
+
+def _default_graphiti_group_id(home: Optional[Path] = None) -> str:
+    """Per-profile default namespace: ``hermes-<profile>``.
+
+    Matches the graphiti-mcp-memory provider's documented default: the
+    directory name under ``.../profiles/<name>``, else ``default``.
+    """
+    resolved = (home or _hermes_home()).expanduser()
+    profile = "default"
+    if resolved.parent.name == "profiles" and resolved.name:
+        profile = resolved.name
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", profile).strip("-") or "default"
+    return f"hermes-{slug}"
+
+
+def _ensure_graphiti_mcp_url(url: str) -> str:
+    """Normalize the provider endpoint like the provider: the ``/mcp`` suffix
+    belongs to the URL *path*; query and fragment are preserved untouched."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except Exception:
+        return url
+    if not parsed.scheme and not parsed.netloc:
+        # Not an absolute URL (unexpected); keep the original string.
+        return url
+    path = parsed.path or ""
+    if not path.endswith("/mcp") and not path.endswith("/mcp/"):
+        path = path.rstrip("/") + "/mcp"
+    elif path.endswith("/mcp/"):
+        path = path[:-1]
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment)
+    )
+
+
+def _graphiti_mcp_available() -> bool:
+    try:
+        return importlib.util.find_spec("mcp") is not None
+    except Exception:
+        return False
+
+
+def _load_graphiti_config(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    home = _hermes_home()
+    config_path = home / "config.yaml"
+    section = _dig(config, "memory", GRAPHITI_PROVIDER_NAME, default={})
+    section = section if isinstance(section, dict) else {}
+    url = _ensure_graphiti_mcp_url(str(section.get("url") or "").strip())
+    group_id = (
+        str(section.get("group_id") or "").strip()
+        or _default_graphiti_group_id(home)
+    )
+    # The provider defaults to 180 s; the view honors an explicit ``timeout``
+    # but keeps a shorter 30 s default so interactive searches fail fast.
+    try:
+        timeout = float(section.get("timeout") or 0)
+    except Exception:
+        timeout = 0.0
+    if timeout <= 0:
+        timeout = GRAPHITI_DEFAULT_TIMEOUT
+    api_key = _env_value(GRAPHITI_API_KEY_ENV, "") if url else ""
+    configured = _memory_provider(config) == "graphiti"
+    mapped_from = _provider_mapped_from(config, "graphiti")
+    return {
+        "config_path": str(config_path),
+        "config_exists": config_path.exists(),
+        "url": url,
+        "group_id": group_id,
+        "timeout": timeout,
+        "api_key": api_key,
+        "api_key_present": bool(api_key),
+        "mcp_available": _graphiti_mcp_available(),
+        "provider_configured": configured,
+        "provider_mapped_from": mapped_from,
+    }
+
+
+def _graphiti_config_payload(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    cfg = _load_graphiti_config(config)
+    return {
+        "mode": "read-only",
+        "config_path": cfg["config_path"],
+        "config_exists": cfg["config_exists"],
+        "url": _redact_url(cfg["url"]),
+        "group_id": cfg["group_id"],
+        "timeout": cfg["timeout"],
+        "api_key_present": cfg["api_key_present"],
+        "mcp_available": cfg["mcp_available"],
+        "provider_configured": cfg["provider_configured"],
+        "provider_mapped_from": cfg["provider_mapped_from"],
+    }
+
+
+def _graphiti_parse_mcp_result(result: Any) -> Dict[str, Any]:
+    """Normalize an MCP CallToolResult from either SDK 1.x or 2.x."""
+    is_error = bool(getattr(result, "isError", False) or getattr(result, "is_error", False))
+    structured = getattr(result, "structuredContent", None)
+    if structured is None:
+        structured = getattr(result, "structured_content", None)
+    parsed: Any
+    if structured is not None:
+        parsed = dict(structured) if isinstance(structured, dict) else {"result": structured}
+    else:
+        text_parts: List[str] = []
+        for item in getattr(result, "content", None) or []:
+            text = getattr(item, "text", None)
+            if text is not None:
+                text_parts.append(text)
+        text = "\n".join(text_parts).strip()
+        if not text:
+            return {"error": "MCP tool returned an error"} if is_error else {"result": None}
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = {"text": text}
+    if isinstance(parsed, dict) and set(parsed) == {"result"} and isinstance(parsed["result"], dict):
+        parsed = dict(parsed["result"])
+    if isinstance(parsed, dict):
+        if is_error and not parsed.get("error"):
+            parsed = {**parsed, "error": str(parsed.get("message") or "MCP tool returned an error")}
+        return parsed
+    return {"result": parsed, **({"error": "MCP tool returned an error"} if is_error else {})}
+
+
+def _graphiti_http_client_class() -> Any:
+    try:
+        import httpx2
+
+        return httpx2.AsyncClient
+    except Exception:
+        import httpx
+
+        return httpx.AsyncClient
+
+
+async def _graphiti_call_async(
+    url: str,
+    api_key: str,
+    timeout: float,
+    tool: str,
+    arguments: Dict[str, Any],
+) -> Dict[str, Any]:
+    from mcp import ClientSession
+
+    try:
+        from mcp.client.streamable_http import streamable_http_client as transport_client
+
+        takes_http_client = True
+    except ImportError:  # MCP SDK 1.x
+        from mcp.client.streamable_http import streamablehttp_client as transport_client
+
+        takes_http_client = False
+
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+
+    async def _call(streams: Any) -> Dict[str, Any]:
+        read, write = streams[0], streams[1]
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool(tool, arguments)
+            return _graphiti_parse_mcp_result(result)
+
+    if takes_http_client:
+        client_class = _graphiti_http_client_class()
+        async with client_class(headers=headers, timeout=timeout) as http_client:
+            async with transport_client(url, http_client=http_client) as streams:
+                return await _call(streams)
+    async with transport_client(url, headers=headers, timeout=timeout) as streams:
+        return await _call(streams)
+
+
+def _graphiti_call_tool(
+    cfg: Dict[str, Any],
+    tool: str,
+    arguments: Dict[str, Any],
+    *,
+    timeout: Optional[float] = None,
+) -> Dict[str, Any]:
+    url = str(cfg.get("url") or "").strip()
+    if not url:
+        raise RuntimeError("Graphiti MCP endpoint is not configured (memory.graphiti-mcp-memory.url).")
+    if not _graphiti_mcp_available():
+        raise RuntimeError("The MCP Python SDK (mcp) is not available in this Hermes environment.")
+    request_timeout = float(timeout or cfg.get("timeout") or GRAPHITI_DEFAULT_TIMEOUT)
+    return _run_coro_blocking(_graphiti_call_async(url, str(cfg.get("api_key") or ""), request_timeout, tool, arguments))
+
+
+def _normalize_graphiti_episode(item: Any, index: int) -> Dict[str, Any]:
+    item = item if isinstance(item, dict) else {}
+    metadata = {
+        key: item.get(key)
+        for key in ("source", "source_description", "group_id")
+        if item.get(key) not in (None, "")
+    }
+    return {
+        "id": item.get("uuid") or f"episode-{index + 1}",
+        "uuid": item.get("uuid"),
+        "type": "episode",
+        "title": item.get("name") or f"Episode #{index + 1}",
+        "content": item.get("content") or "",
+        "created_at": item.get("created_at"),
+        "metadata": metadata,
+    }
+
+
+def _normalize_graphiti_fact(item: Any, index: int) -> Dict[str, Any]:
+    item = item if isinstance(item, dict) else {}
+    tags = []
+    if item.get("invalid_at"):
+        tags.append("invalid")
+    if item.get("expired_at"):
+        tags.append("expired")
+    metadata = {
+        key: item.get(key)
+        for key in (
+            "group_id",
+            "source_node_uuid",
+            "target_node_uuid",
+            "episodes",
+            "valid_at",
+            "invalid_at",
+            "expired_at",
+            "reference_time",
+        )
+        if item.get(key) not in (None, "", [])
+    }
+    return {
+        "id": item.get("uuid") or f"fact-{index + 1}",
+        "uuid": item.get("uuid"),
+        "type": "fact",
+        "title": item.get("name") or "FACT",
+        "content": item.get("fact") or "",
+        "created_at": item.get("created_at"),
+        "tags": tags,
+        "metadata": metadata,
+    }
+
+
+def _normalize_graphiti_node(item: Any, index: int) -> Dict[str, Any]:
+    item = item if isinstance(item, dict) else {}
+    labels = item.get("labels") if isinstance(item.get("labels"), list) else []
+    metadata = {
+        key: item.get(key)
+        for key in ("group_id", "attributes")
+        if item.get(key) not in (None, "", {})
+    }
+    return {
+        "id": item.get("uuid") or f"entity-{index + 1}",
+        "uuid": item.get("uuid"),
+        "type": "entity",
+        "title": item.get("name") or f"Entity #{index + 1}",
+        "content": item.get("summary") or "",
+        "created_at": item.get("created_at"),
+        "tags": [str(label) for label in labels if label],
+        "metadata": metadata,
+    }
+
+
+def _graphiti_payload(
+    config: Optional[Dict[str, Any]] = None,
+    *,
+    limit: int = DEFAULT_GRAPHITI_LIMIT,
+    search: Optional[str] = None,
+) -> Dict[str, Any]:
+    config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    cfg = _load_graphiti_config(config)
+    base = _graphiti_config_payload(config)
+    query = (search or "").strip()
+    base.update({
+        "operation": "contents",
+        "episodes": [],
+        "episode_count": 0,
+        "has_more": False,
+        "search": query or None,
+        "error": None,
+    })
+    wanted = max(1, min(int(limit or DEFAULT_GRAPHITI_LIMIT), MAX_GRAPHITI_LIMIT))
+    if not cfg["url"]:
+        base["error"] = "Graphiti MCP endpoint is not configured (memory.graphiti-mcp-memory.url)."
+        return base
+    if not cfg["mcp_available"]:
+        base["error"] = "The MCP Python SDK (mcp) is not available in this Hermes environment."
+        return base
+    try:
+        raw = _graphiti_call_tool(
+            cfg,
+            "get_episodes",
+            {"group_ids": [cfg["group_id"]], "max_episodes": wanted + 1},
+        )
+    except Exception as exc:
+        base["error"] = _safe_error(exc)
+        return base
+    if isinstance(raw, dict) and raw.get("error"):
+        base["error"] = _safe_error(str(raw.get("error")))
+    raw_items = raw.get("episodes") if isinstance(raw, dict) else None
+    raw_items = raw_items if isinstance(raw_items, list) else []
+    normalized = [_normalize_graphiti_episode(item, index) for index, item in enumerate(raw_items)]
+    if query:
+        needle = query.casefold()
+        normalized = [
+            episode for episode in normalized
+            if needle in f"{episode.get('title') or ''}\n{episode.get('content') or ''}".casefold()
+            or needle in json.dumps(episode.get("metadata") or {}, ensure_ascii=False).casefold()
+        ]
+    has_more = len(normalized) > wanted
+    episodes = normalized[:wanted]
+    base["episodes"] = episodes
+    base["episode_count"] = len(episodes)
+    base["has_more"] = has_more
+    return base
+
+
+def _graphiti_search_payload(
+    query: str,
+    config: Optional[Dict[str, Any]] = None,
+    *,
+    limit: int = DEFAULT_GRAPHITI_LIMIT,
+) -> Dict[str, Any]:
+    config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    cfg = _load_graphiti_config(config)
+    base = _graphiti_config_payload(config)
+    text = (query or "").strip()
+    base.update({
+        "operation": "search",
+        "query": text,
+        "facts": [],
+        "nodes": [],
+        "fact_count": 0,
+        "node_count": 0,
+        "error": None,
+    })
+    wanted = max(1, min(int(limit or DEFAULT_GRAPHITI_LIMIT), MAX_GRAPHITI_LIMIT))
+    if not text:
+        base["error"] = "Query is required."
+        return base
+    if not cfg["url"]:
+        base["error"] = "Graphiti MCP endpoint is not configured (memory.graphiti-mcp-memory.url)."
+        return base
+    if not cfg["mcp_available"]:
+        base["error"] = "The MCP Python SDK (mcp) is not available in this Hermes environment."
+        return base
+    errors: List[str] = []
+    try:
+        facts_raw = _graphiti_call_tool(
+            cfg,
+            "search_memory_facts",
+            {"query": text, "group_ids": [cfg["group_id"]], "max_facts": wanted},
+        )
+    except Exception as exc:
+        facts_raw = {}
+        errors.append(f"facts: {_safe_error(exc)}")
+    if isinstance(facts_raw, dict) and facts_raw.get("error"):
+        errors.append(f"facts: {_safe_error(str(facts_raw.get('error')))}")
+    fact_items = facts_raw.get("facts") if isinstance(facts_raw, dict) else None
+    fact_items = fact_items if isinstance(fact_items, list) else []
+    base["facts"] = [_normalize_graphiti_fact(item, index) for index, item in enumerate(fact_items[:wanted])]
+    base["fact_count"] = len(base["facts"])
+    try:
+        nodes_raw = _graphiti_call_tool(
+            cfg,
+            "search_nodes",
+            {"query": text, "group_ids": [cfg["group_id"]], "max_nodes": wanted},
+        )
+    except Exception as exc:
+        nodes_raw = {}
+        errors.append(f"nodes: {_safe_error(exc)}")
+    if isinstance(nodes_raw, dict) and nodes_raw.get("error"):
+        errors.append(f"nodes: {_safe_error(str(nodes_raw.get('error')))}")
+    node_items = nodes_raw.get("nodes") if isinstance(nodes_raw, dict) else None
+    node_items = node_items if isinstance(node_items, list) else []
+    base["nodes"] = [_normalize_graphiti_node(item, index) for index, item in enumerate(node_items[:wanted])]
+    base["node_count"] = len(base["nodes"])
+    if errors:
+        base["error"] = "; ".join(errors)
+    return base
+
+
 @router.get("/status")
 async def status() -> Dict[str, Any]:
     home = _hermes_home()
@@ -2676,6 +3092,7 @@ async def status() -> Dict[str, Any]:
     mnemosyne_cfg = _load_mnemosyne_config(config)
     hindsight_cfg = _load_hindsight_config(config)
     byterover_cfg = _load_byterover_config(config)
+    graphiti_cfg = _graphiti_config_payload(config)
     return {
         "plugin": "hermes-memory-ui",
         "version": PLUGIN_VERSION,
@@ -2757,6 +3174,16 @@ async def status() -> Dict[str, Any]:
             "auto_recall": hindsight_cfg["auto_recall"],
             "provider_configured": hindsight_cfg["provider_configured"],
             "provider_mapped_from": hindsight_cfg["provider_mapped_from"],
+        },
+        "graphiti": {
+            "config_path": graphiti_cfg["config_path"],
+            "config_exists": graphiti_cfg["config_exists"],
+            "url": graphiti_cfg["url"],
+            "group_id": graphiti_cfg["group_id"],
+            "api_key_present": graphiti_cfg["api_key_present"],
+            "mcp_available": graphiti_cfg["mcp_available"],
+            "provider_configured": graphiti_cfg["provider_configured"],
+            "provider_mapped_from": graphiti_cfg["provider_mapped_from"],
         },
         "generated_at": time.time(),
     }
@@ -2885,6 +3312,24 @@ async def mnemosyne_prefetch(
     return _mnemosyne_payload(query=query, mode="prefetch")
 
 
+@router.get("/graphiti")
+def graphiti_episodes(
+    limit: int = Query(DEFAULT_GRAPHITI_LIMIT, ge=1, le=MAX_GRAPHITI_LIMIT),
+    search: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    # Sync on purpose: FastAPI runs it in a threadpool so the MCP round-trip
+    # does not block the event loop.
+    return _graphiti_payload(limit=limit, search=search or None)
+
+
+@router.get("/graphiti/search")
+def graphiti_search(
+    query: str = Query(..., min_length=1),
+    limit: int = Query(DEFAULT_GRAPHITI_LIMIT, ge=1, le=MAX_GRAPHITI_LIMIT),
+) -> Dict[str, Any]:
+    return _graphiti_search_payload(query=query, limit=limit)
+
+
 @router.get("/snapshot")
 async def snapshot(
     limit: int = Query(DEFAULT_FACT_LIMIT, ge=1, le=MAX_FACT_LIMIT),
@@ -2910,5 +3355,6 @@ async def snapshot(
         "mnemosyne": _mnemosyne_contents_payload(config, limit=limit, search=search or None),
         "byterover": _byterover_payload(config, limit=limit, search=search or None),
         "hindsight": _hindsight_payload(config, mode="status"),
+        "graphiti": _graphiti_config_payload(config),
         "generated_at": time.time(),
     }
