@@ -2220,13 +2220,51 @@ def test_graphiti_config_and_episode_payload(monkeypatch, tmp_path):
     dumped = json.dumps(payload)
     assert "secret-graphiti-token" not in dumped
     assert "hidden-url-secret" not in dumped
-    assert calls == [("get_episodes", {"group_ids": ["shared"], "max_episodes": 2})]
+    assert calls == [("get_episodes", {"group_ids": ["shared"], "max_episodes": module.GRAPHITI_EPISODE_FETCH_LIMIT})]
 
     filtered = module._graphiti_payload(limit=5, search="gamma")
     assert [item["id"] for item in filtered["episodes"]] == ["e2"]
     assert filtered["episode_count"] == 1
     assert filtered["has_more"] is False
 
+
+def test_graphiti_payload_requests_wide_window_and_returns_newest(monkeypatch, tmp_path):
+    # Graphiti MCP `get_episodes` can return an arbitrary uuid-ordered slice
+    # when `max_episodes` is small (getzep/graphiti#1724). The view must ask
+    # for the wide window and pick the newest episodes by created_at itself.
+    (tmp_path / "config.yaml").write_text(
+        "memory:\n"
+        "  provider: graphiti-mcp-memory\n"
+        "  graphiti-mcp-memory:\n"
+        "    url: https://graphiti.example.com/mcp\n"
+        "    group_id: shared\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_call(cfg, tool, arguments, timeout=None):
+        calls.append((tool, arguments))
+        return {"episodes": [
+            {"uuid": "middle", "created_at": "2026-12-24T12:00:00+00:00", "content": "needle here"},
+            {"uuid": "oldest", "created_at": "2026-12-23T12:00:00Z", "content": "old"},
+            {"uuid": "newest", "created_at": "2026-12-25T12:00:00+00:00", "content": "new"},
+        ]}
+
+    module = load_plugin_api(monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_graphiti_call_tool", fake_call)
+    monkeypatch.setattr(module, "_graphiti_mcp_available", lambda: True)
+
+    payload = module._graphiti_payload(limit=2)
+
+    assert calls == [("get_episodes", {"group_ids": ["shared"], "max_episodes": module.GRAPHITI_EPISODE_FETCH_LIMIT})]
+    assert module.GRAPHITI_EPISODE_FETCH_LIMIT >= 2000
+    assert [item["id"] for item in payload["episodes"]] == ["newest", "middle"]
+    assert payload["episode_count"] == 2
+    assert payload["has_more"] is True
+
+    filtered = module._graphiti_payload(limit=1, search="needle")
+    assert [item["id"] for item in filtered["episodes"]] == ["middle"]
+    assert filtered["has_more"] is False
 
 def test_graphiti_search_payload_normalizes_facts_and_nodes(monkeypatch, tmp_path):
     (tmp_path / "config.yaml").write_text(

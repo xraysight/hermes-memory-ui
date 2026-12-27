@@ -87,6 +87,11 @@ MAX_BYTEROVER_LIMIT = 50
 DEFAULT_BYTEROVER_QUERY_TIMEOUT = 60
 DEFAULT_GRAPHITI_LIMIT = 25
 MAX_GRAPHITI_LIMIT = 100
+# Graphiti MCP `get_episodes` slices by uuid order before sorting by
+# created_at (getzep/graphiti#1724), so a small `max_episodes` can return an
+# arbitrary subset that omits the newest episodes. Request the same wide
+# window as the Graphiti panel and sort locally instead.
+GRAPHITI_EPISODE_FETCH_LIMIT = 2000
 GRAPHITI_PROVIDER_NAME = "graphiti-mcp-memory"
 GRAPHITI_API_KEY_ENV = "GRAPHITI_API_KEY"
 GRAPHITI_DEFAULT_TIMEOUT = 30.0
@@ -2852,6 +2857,14 @@ def _normalize_graphiti_episode(item: Any, index: int) -> Dict[str, Any]:
     }
 
 
+def _graphiti_episode_recency(episode: Dict[str, Any]) -> float:
+    value = str(episode.get("created_at") or "").replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return float("-inf")
+
+
 def _normalize_graphiti_fact(item: Any, index: int) -> Dict[str, Any]:
     item = item if isinstance(item, dict) else {}
     tags = []
@@ -2934,7 +2947,7 @@ def _graphiti_payload(
         raw = _graphiti_call_tool(
             cfg,
             "get_episodes",
-            {"group_ids": [cfg["group_id"]], "max_episodes": wanted + 1},
+            {"group_ids": [cfg["group_id"]], "max_episodes": GRAPHITI_EPISODE_FETCH_LIMIT},
         )
     except Exception as exc:
         base["error"] = _safe_error(exc)
@@ -2944,6 +2957,7 @@ def _graphiti_payload(
     raw_items = raw.get("episodes") if isinstance(raw, dict) else None
     raw_items = raw_items if isinstance(raw_items, list) else []
     normalized = [_normalize_graphiti_episode(item, index) for index, item in enumerate(raw_items)]
+    normalized.sort(key=_graphiti_episode_recency, reverse=True)
     if query:
         needle = query.casefold()
         normalized = [
