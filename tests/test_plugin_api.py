@@ -988,13 +988,13 @@ def test_hindsight_sdk_url_is_redacted_in_public_status(monkeypatch, tmp_path):
     module = load_plugin_api(monkeypatch, tmp_path)
     sdk = types.ModuleType("hindsight_embed")
     sdk.get_embed_manager = lambda: types.SimpleNamespace(
-        get_url=lambda _profile: "http://user:pass@127.0.0.1:9177/?token=private"
+        get_url=lambda _profile: "http://user:pass@127.0.0.1:9177/?token=hindsight-secret-token"
     )
     monkeypatch.setitem(sys.modules, "hindsight_embed", sdk)
 
     status = module._hindsight_payload(mode="status")
     assert status["api_url"] == "http://[REDACTED]@127.0.0.1:9177/?token=[REDACTED]"
-    assert "private" not in json.dumps(status) and "user:pass" not in json.dumps(status)
+    assert "hindsight-secret-token" not in json.dumps(status) and "user:pass" not in json.dumps(status)
 
 
 def test_hindsight_explicit_and_nonembedded_urls_skip_sdk_discovery(monkeypatch, tmp_path):
@@ -1297,14 +1297,14 @@ def test_hindsight_resolver_failure_is_redacted_without_bundled_fallback(monkeyp
     memory, bundled = install_fake_hindsight_provider(monkeypatch, [])
 
     def fail(_name):
-        raise RuntimeError("provider failed at https://user:pass@example.test/?api_key=private")
+        raise RuntimeError("provider failed at https://user:pass@example.test/?api_key=hindsight-secret-token")
 
     memory.import_provider_module = fail
     module = load_plugin_api(monkeypatch, tmp_path)
     result = module._hindsight_payload(query="dashboard", mode="recall")
 
     assert "provider failed" in result["error"]
-    assert "private" not in json.dumps(result)
+    assert "hindsight-secret-token" not in json.dumps(result)
     assert "user:pass" not in json.dumps(result)
     assert "[REDACTED]" in result["error"]
 
