@@ -533,7 +533,7 @@ export function createMemoryApi(ctx) {
 }
 
 export function visibleProviderKeys(snapshot) {
-  return PROVIDER_KEYS.filter(key => snapshot?.[key]?.provider_configured === true)
+  return PROVIDER_KEYS.filter(key => snapshot?.[key]?.provider_configured === true && snapshot[key].provider_disabled !== true)
 }
 
 // A view shown through plugins.hermes-memory-ui.provider_aliases is not the
@@ -861,11 +861,11 @@ function Hero({ snapshot, providers, t }) {
         children: [
           jsx(StatCard, { label: t('totalEntries'), value: builtinEntries, hint: 'MEMORY.md + USER.md' }, 'entries'),
           jsx(StatCard, { label: t('activeProviders'), value: providers.length, hint: providers.map(provider => providerViewLabel(provider, snapshot?.[provider], t)).join(' · ') || t('noProviders') }, 'providers'),
-          jsx(StatCard, {
+          snapshot?.holographic?.provider_disabled !== true ? jsx(StatCard, {
             label: t('holographicFacts'),
             value: finite(snapshot?.holographic?.total_facts),
             hint: `${finite(snapshot?.holographic?.fact_count)} ${t('shown').toLocaleLowerCase()}`
-          }, 'facts'),
+          }, 'facts') : null,
           jsx(StatCard, {
             label: t('lastSnapshot'),
             value: formatTime(snapshot?.generated_at, t),

@@ -22,6 +22,10 @@ On hosts that support profile-scoped plugin REST, Hermes consumes the optional `
 
 Profile routing does not override provider-side sharing. Profiles configured with the same remote account and scope identifiers (for example a Mem0 user, Honcho workspace/peers, or Hindsight bank) share that provider data by design.
 
+## Disabled providers
+
+`provider_configured` indicates selection, not availability. On hosts with `plugins.memory.memory_provider_turned_off`, the backend checks both the configured wrapper (if any) and the underlying provider in the selected profile. A disabled view returns only `provider_configured`, `provider_mapped_from`, `provider_disabled: true` and an `error`, including in `/status`, `/snapshot` and direct provider requests. No provider data is read. Older hosts retain their previous behavior (`provider_disabled: false`).
+
 ## Available endpoints
 
 ### GET `/status`

@@ -82,7 +82,7 @@ ByteRover memory view:
 - For Desktop: [Hermes Desktop Plugin SDK](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk).
 - Optional: external memory provider enabled.
 
-The built-in memory view shows the entries Hermes makes available to the selected profile. An external memory provider section is shown only when `memory.provider` names that provider, or names a wrapper mapped to it with [`provider_aliases`](#wrapped-memory-providers). Below, "selected" means either case.
+The built-in memory view shows the entries Hermes makes available to the selected profile. An external memory provider section is shown only when `memory.provider` names that provider, or names a wrapper mapped to it with [`provider_aliases`](#wrapped-memory-providers). Below, "selected" means either case. On hosts that expose the provider disable check, Memory UI hides the view and blocks reads and queries when Hermes reports the provider or its wrapper as disabled for that profile.
 
 ## Dashboard and Desktop delivery
 

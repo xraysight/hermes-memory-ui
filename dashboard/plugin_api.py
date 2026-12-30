@@ -310,6 +310,25 @@ def _provider_mapped_from(config: Dict[str, Any], view: str) -> Optional[str]:
     return None
 
 
+def _disabled_provider_payload(config: Dict[str, Any], view: str) -> Optional[Dict[str, Any]]:
+    """Check the routed host before any adapter work, even for an already imported provider."""
+    try:
+        from plugins.memory import memory_provider_turned_off as turned_off
+    except ImportError:  # Older hosts have no disable check.
+        return None
+
+    wrapper = _provider_mapped_from(config, view)
+    native = GRAPHITI_PROVIDER_NAME if view == "graphiti" else view
+    if not any(turned_off(name) for name in (wrapper, native) if name):
+        return None
+    return {
+        "provider_configured": _memory_provider(config) == view,
+        "provider_mapped_from": wrapper,
+        "provider_disabled": True,
+        "error": "Memory provider disabled by Hermes for this profile.",
+    }
+
+
 def _memory_limits(config: Dict[str, Any]) -> Dict[str, int]:
     memory_cfg = config.get("memory", {}) if isinstance(config.get("memory"), dict) else {}
     # Keep a few aliases to survive config key naming changes across Hermes versions.
@@ -641,6 +660,8 @@ def _holographic_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "holographic"):
+        return disabled
     db_path = _resolve_holographic_db(config)
     provider = _memory_provider(config)
     category = category if isinstance(category, str) and category.strip() else None
@@ -660,6 +681,7 @@ def _holographic_payload(
         "label": "Holographic memory",
         "provider_configured": provider == "holographic",
         "provider_mapped_from": _provider_mapped_from(config, "holographic"),
+        "provider_disabled": False,
         "db_path": str(db_path),
         "exists": db_path.exists(),
         "facts": [],
@@ -813,6 +835,8 @@ def _mem0_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "mem0"):
+        return disabled
     provider = _memory_provider(config)
     mem0_cfg = _load_mem0_config(config)
     search = search if isinstance(search, str) and search.strip() else None
@@ -827,6 +851,7 @@ def _mem0_payload(
         "label": "Mem0 memory",
         "provider_configured": provider == "mem0",
         "provider_mapped_from": _provider_mapped_from(config, "mem0"),
+        "provider_disabled": False,
         "mode": "read-only",
         "config_path": mem0_cfg["config_path"],
         "config_exists": mem0_cfg["config_exists"],
@@ -1126,6 +1151,8 @@ def _honcho_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "honcho"):
+        return disabled
     honcho_cfg = _honcho_config_payload(config)
     user_peer_id = _honcho_peer_id(str(honcho_cfg["user_peer"] or "").strip() or "user")
     ai_peer_id = _honcho_peer_id(str(honcho_cfg["ai_peer"] or honcho_cfg["host"] or "hermes"))
@@ -1140,6 +1167,7 @@ def _honcho_payload(
         "label": "Honcho memory",
         "provider_configured": honcho_cfg["provider_configured"],
         "provider_mapped_from": honcho_cfg["provider_mapped_from"],
+        "provider_disabled": False,
         "mode": "read-only",
         "config_path": honcho_cfg["config_path"],
         "config_exists": honcho_cfg["config_exists"],
@@ -1236,6 +1264,7 @@ def _load_mnemosyne_config(config: Optional[Dict[str, Any]] = None) -> Dict[str,
     return {
         "provider_configured": _memory_provider(config) == "mnemosyne",
         "provider_mapped_from": _provider_mapped_from(config, "mnemosyne"),
+        "provider_disabled": False,
         "config_path": str(_hermes_home() / "config.yaml"),
         "data_dir": str(data_dir),
         "db_path": str(db_path),
@@ -1480,6 +1509,8 @@ def _mnemosyne_contents_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "mnemosyne"):
+        return disabled
     try:
         limit = int(limit or DEFAULT_MNEMOSYNE_LIMIT)
     except Exception:
@@ -1643,6 +1674,8 @@ def _mnemosyne_payload(
     mode: str = "status",
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "mnemosyne"):
+        return disabled
     query = query if isinstance(query, str) and query.strip() else None
     try:
         limit = int(limit or DEFAULT_MNEMOSYNE_LIMIT)
@@ -1756,6 +1789,7 @@ def _load_hindsight_config(config: Optional[Dict[str, Any]] = None) -> Dict[str,
     return {
         "provider_configured": _memory_provider(config) == "hindsight",
         "provider_mapped_from": _provider_mapped_from(config, "hindsight"),
+        "provider_disabled": False,
         "config_path": str(config_path),
         "config_exists": bool(config_exists),
         "mode": mode,
@@ -2059,6 +2093,8 @@ def _hindsight_contents_payload(
 ) -> Dict[str, Any]:
     """List visible Hindsight memory units and source documents via hindsight_client."""
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "hindsight"):
+        return disabled
     cfg = _load_hindsight_config(config)
     try:
         limit = int(limit or DEFAULT_HINDSIGHT_LIMIT)
@@ -2133,6 +2169,8 @@ def _hindsight_document_payload(
 ) -> Dict[str, Any]:
     """Load the full text of one Hindsight source document (on demand)."""
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "hindsight"):
+        return disabled
     cfg = _load_hindsight_config(config)
     document_id = document_id.strip() if isinstance(document_id, str) else ""
     base = _hindsight_config_payload(config)
@@ -2199,6 +2237,8 @@ def _hindsight_payload(
     mode: str = "status",
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "hindsight"):
+        return disabled
     query = query if isinstance(query, str) and query.strip() else None
     try:
         limit = int(limit or DEFAULT_HINDSIGHT_LIMIT)
@@ -2529,6 +2569,8 @@ def _byterover_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "byterover"):
+        return disabled
     provider = _memory_provider(config)
     cfg = _load_byterover_config(config)
     search = search if isinstance(search, str) and search.strip() else None
@@ -2543,6 +2585,7 @@ def _byterover_payload(
         "label": "ByteRover memory",
         "provider_configured": provider == "byterover",
         "provider_mapped_from": _provider_mapped_from(config, "byterover"),
+        "provider_disabled": False,
         "mode": "read-only",
         "config_path": cfg["config_path"],
         "config_exists": cfg["config_exists"],
@@ -2611,8 +2654,10 @@ def _byterover_query_payload(
     timeout: Optional[int] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
-    cfg = _load_byterover_config(config)
     base = _byterover_payload(config, limit=DEFAULT_BYTEROVER_LIMIT, search=None)
+    if base["provider_disabled"]:
+        return base
+    cfg = _load_byterover_config(config)
     base.update({"operation": "query", "query": query, "answer": "", "answer_summary": "", "matched_docs": [], "task_id": None})
     if not query.strip():
         base["error"] = "Query is required."
@@ -2737,6 +2782,7 @@ def _graphiti_config_payload(config: Optional[Dict[str, Any]] = None) -> Dict[st
         "mcp_available": cfg["mcp_available"],
         "provider_configured": cfg["provider_configured"],
         "provider_mapped_from": cfg["provider_mapped_from"],
+        "provider_disabled": False,
     }
 
 
@@ -2912,6 +2958,8 @@ def _graphiti_payload(
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "graphiti"):
+        return disabled
     cfg = _load_graphiti_config(config)
     base = _graphiti_config_payload(config)
     query = (search or "").strip()
@@ -2966,6 +3014,8 @@ def _graphiti_search_payload(
     limit: int = DEFAULT_GRAPHITI_LIMIT,
 ) -> Dict[str, Any]:
     config = config if config is not None else _read_yaml(_hermes_home() / "config.yaml")
+    if disabled := _disabled_provider_payload(config, "graphiti"):
+        return disabled
     cfg = _load_graphiti_config(config)
     base = _graphiti_config_payload(config)
     text = (query or "").strip()
@@ -3028,13 +3078,6 @@ def _graphiti_search_payload(
 async def status() -> Dict[str, Any]:
     home = _hermes_home()
     config = _read_yaml(home / "config.yaml")
-    db_path = _resolve_holographic_db(config)
-    mem0_cfg = _load_mem0_config(config)
-    honcho_cfg = _honcho_config_payload(config)
-    mnemosyne_cfg = _load_mnemosyne_config(config)
-    hindsight_cfg = _load_hindsight_config(config)
-    byterover_cfg = _load_byterover_config(config)
-    graphiti_cfg = _graphiti_config_payload(config)
     return {
         "plugin": "hermes-memory-ui",
         "version": PLUGIN_VERSION,
@@ -3048,22 +3091,40 @@ async def status() -> Dict[str, Any]:
             "user_path": str(home / "memories" / "USER.md"),
             "user_exists": (home / "memories" / "USER.md").exists(),
         },
-        "holographic": {
+        **{view: _provider_status(config, view) for view in PROVIDER_VIEWS},
+        "generated_at": time.time(),
+    }
+
+
+def _provider_status(config: Dict[str, Any], view: str) -> Dict[str, Any]:
+    if disabled := _disabled_provider_payload(config, view):
+        return disabled
+    state = {
+        "provider_configured": _memory_provider(config) == view,
+        "provider_mapped_from": _provider_mapped_from(config, view),
+        "provider_disabled": False,
+    }
+    if view == "holographic":
+        db_path = _resolve_holographic_db(config)
+        return {
+            **state,
             "db_path": str(db_path),
             "db_exists": db_path.exists(),
-            "provider_configured": _memory_provider(config) == "holographic",
-            "provider_mapped_from": _provider_mapped_from(config, "holographic"),
-        },
-        "mem0": {
+        }
+    if view == "mem0":
+        mem0_cfg = _load_mem0_config(config)
+        return {
+            **state,
             "config_path": mem0_cfg["config_path"],
             "config_exists": mem0_cfg["config_exists"],
             "api_key_present": mem0_cfg["api_key_present"],
             "user_id": mem0_cfg["user_id"],
             "agent_id": mem0_cfg["agent_id"],
-            "provider_configured": _memory_provider(config) == "mem0",
-            "provider_mapped_from": _provider_mapped_from(config, "mem0"),
-        },
-        "honcho": {
+        }
+    if view == "honcho":
+        honcho_cfg = _honcho_config_payload(config)
+        return {
+            **state,
             "config_path": honcho_cfg["config_path"],
             "config_exists": honcho_cfg["config_exists"],
             "api_key_present": honcho_cfg["api_key_present"],
@@ -3075,20 +3136,22 @@ async def status() -> Dict[str, Any]:
             "ai_peer": honcho_cfg["ai_peer"],
             "recall_mode": honcho_cfg["recall_mode"],
             "session_strategy": honcho_cfg["session_strategy"],
-            "provider_configured": _memory_provider(config) == "honcho",
-            "provider_mapped_from": _provider_mapped_from(config, "honcho"),
-        },
-        "mnemosyne": {
+        }
+    if view == "mnemosyne":
+        mnemosyne_cfg = _load_mnemosyne_config(config)
+        return {
+            **state,
             "config_path": mnemosyne_cfg["config_path"],
             "data_dir": mnemosyne_cfg["data_dir"],
             "db_path": mnemosyne_cfg["db_path"],
             "db_exists": mnemosyne_cfg["db_exists"],
             "prefetch_content_chars": mnemosyne_cfg["prefetch_content_chars"],
             "auto_sleep_enabled": mnemosyne_cfg["auto_sleep_enabled"],
-            "provider_configured": mnemosyne_cfg["provider_configured"],
-            "provider_mapped_from": mnemosyne_cfg["provider_mapped_from"],
-        },
-        "byterover": {
+        }
+    if view == "byterover":
+        byterover_cfg = _load_byterover_config(config)
+        return {
+            **state,
             "config_path": byterover_cfg["config_path"],
             "config_exists": byterover_cfg["config_exists"],
             "brv_available": byterover_cfg["brv_available"],
@@ -3096,10 +3159,11 @@ async def status() -> Dict[str, Any]:
             "project_root": byterover_cfg["project_root"],
             "project_exists": byterover_cfg["project_exists"],
             "search_scope": byterover_cfg["search_scope"],
-            "provider_configured": _memory_provider(config) == "byterover",
-            "provider_mapped_from": _provider_mapped_from(config, "byterover"),
-        },
-        "hindsight": {
+        }
+    if view == "hindsight":
+        hindsight_cfg = _load_hindsight_config(config)
+        return {
+            **state,
             "config_path": hindsight_cfg["config_path"],
             "config_exists": hindsight_cfg["config_exists"],
             "mode": hindsight_cfg["mode"],
@@ -3114,21 +3178,19 @@ async def status() -> Dict[str, Any]:
             "memory_mode": hindsight_cfg["memory_mode"],
             "auto_retain": hindsight_cfg["auto_retain"],
             "auto_recall": hindsight_cfg["auto_recall"],
-            "provider_configured": hindsight_cfg["provider_configured"],
-            "provider_mapped_from": hindsight_cfg["provider_mapped_from"],
-        },
-        "graphiti": {
+        }
+    if view == "graphiti":
+        graphiti_cfg = _graphiti_config_payload(config)
+        return {
+            **state,
             "config_path": graphiti_cfg["config_path"],
             "config_exists": graphiti_cfg["config_exists"],
             "url": graphiti_cfg["url"],
             "group_id": graphiti_cfg["group_id"],
             "api_key_present": graphiti_cfg["api_key_present"],
             "mcp_available": graphiti_cfg["mcp_available"],
-            "provider_configured": graphiti_cfg["provider_configured"],
-            "provider_mapped_from": graphiti_cfg["provider_mapped_from"],
-        },
-        "generated_at": time.time(),
-    }
+        }
+    raise ValueError(f"Unknown provider view: {view}")
 
 
 @_routes.get("/builtin")
@@ -3297,6 +3359,6 @@ async def snapshot(
         "mnemosyne": _mnemosyne_contents_payload(config, limit=limit, search=search or None),
         "byterover": _byterover_payload(config, limit=limit, search=search or None),
         "hindsight": _hindsight_payload(config, mode="status"),
-        "graphiti": _graphiti_config_payload(config),
+        "graphiti": _disabled_provider_payload(config, "graphiti") or _graphiti_config_payload(config),
         "generated_at": time.time(),
     }

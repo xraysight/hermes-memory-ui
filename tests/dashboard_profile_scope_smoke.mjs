@@ -172,7 +172,7 @@ const snapshot = {
     search_results: []
   },
   mnemosyne: { provider_configured: true, memories: [], facts: [], db_exists: false },
-  hindsight: { provider_configured: true, memories: [], documents: [] },
+  hindsight: { provider_configured: true, provider_disabled: false, memories: [], documents: [] },
   byterover: { provider_configured: true, locations: [], results: [], project_exists: true }
 }
 const everyPath = makeHarness('?profile=alpha', {
@@ -198,6 +198,19 @@ function visit(value, callback) {
   callback(value)
   visit(value.props?.children, callback)
 }
+
+const disabled = { provider_configured: true, provider_disabled: true }
+const disabledPage = makeHarness('?profile=alpha', {
+  initialSnapshot: { builtin: snapshot.builtin, honcho: disabled, hindsight: disabled, graphiti: disabled },
+  renderTree: true
+})
+const disabledText = textContent(disabledPage.render('disabled-providers'))
+assert.doesNotMatch(disabledText, /Honcho|Hindsight|Graphiti/)
+await flushPromises()
+assert.deepEqual(disabledPage.requests.map(request => new URL(request.url, 'http://test').pathname).sort(), [
+  '/api/plugins/hermes-memory-ui/snapshot',
+  '/api/profiles'
+], 'disabled providers must not start automatic contents reads')
 
 for (const [project_root, project_exists, projectLabel] of [
   ['', false, 'project not configured'],

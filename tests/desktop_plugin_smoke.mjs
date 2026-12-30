@@ -11,6 +11,7 @@ const navigations = []
 let queryHook = () => ({ data: null, isLoading: false, error: null, refetch: () => {} })
 let stateHook = initial => [initial, () => {}]
 let mutationHook = () => ({ mutate: () => {}, isPending: false, error: null })
+let effectHook = () => {}
 let activeConnection = 'gateway-a'
 let activeHostProfile = 'default'
 const sdkValues = {
@@ -55,7 +56,7 @@ const sdkValues = {
 
 const reactValues = {
   Fragment: Symbol.for('react.fragment'),
-  useEffect: () => {},
+  useEffect: effect => effectHook(effect),
   useMemo: fn => fn(),
   useRef: value => ({ current: value }),
   useState: initial => stateHook(initial)
@@ -191,6 +192,11 @@ const visibleProviders = visibleProviderKeys({
   hindsight: { provider_configured: true },
   byterover: { provider_configured: false }
 })
+assert.deepEqual([...visibleProviderKeys({
+  hindsight: { provider_configured: true, provider_disabled: true },
+  mem0: { provider_configured: true, provider_disabled: false },
+  honcho: { provider_configured: true }
+})], ['mem0', 'honcho'])
 const labelT = key => ({ shownVia: 'shown via', configured: 'Configured' })[key]
 assert.equal(providerViewLabel('hindsight', { provider_configured: true, provider_mapped_from: null }, labelT), 'Hindsight')
 assert.equal(
@@ -414,6 +420,18 @@ const scopedSection = () => expand(BuiltinMemorySection({
   api: scopedApi, builtin: null, refreshSnapshot: () => {}, t: key => key
 }))
 const scopedPage = () => expand(route.render())
+
+const disabled = { provider_configured: true, provider_disabled: true }
+scopeResults.set('snapshot', scoped({ builtin: { stores: [] }, holographic: disabled, hindsight: disabled }))
+mutationHook = () => ({ mutate: () => assert.fail('unexpected automatic read'), isPending: false, error: null })
+effectHook = effect => effect()
+const disabledText = textContent(scopedPage())
+effectHook = () => {}
+mutationHook = () => ({ mutate: () => {}, isPending: false, error: null })
+assert.match(disabledText, /activeProviders\s*0/)
+assert.doesNotMatch(disabledText, /holographicFacts|Hindsight/)
+scopeResults.clear()
+
 async function completeRead(kind, value) {
   const promise = scopeQueries.get(kind).queryFn()
   pendingReads.shift().resolve(value)

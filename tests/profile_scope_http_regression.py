@@ -225,8 +225,11 @@ async def _main() -> None:
         # the real request-scoped config path supplied.
         mem0_barrier: threading.Barrier | None = threading.Barrier(2)
 
+        client_keys = []
+
         class FakeMemoryClient:
             def __init__(self, api_key: str):
+                client_keys.append(api_key)
                 self.api_key = api_key
 
             def get_all(self, filters):
@@ -258,6 +261,34 @@ async def _main() -> None:
             sequential_keys.append(response.json()["memories"][0]["memory"])
         assert sequential_keys == ["profile-A-key", "profile-B-key", "profile-A-key"]
         assert "launch-environment-key" not in sequential_keys
+
+        # A previously imported package remains importable after disabling it.
+        # The independent Mem0 client must still respect the routed host's choice.
+        import plugins.memory as memory
+
+        for home in (default_home, other_home):
+            package = home / "plugins" / "mem0"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("class MemoryProvider: pass\n", encoding="utf-8")
+        loaded = memory.import_provider_module("mem0")
+        with (default_home / "config.yaml").open("a", encoding="utf-8") as config:
+            config.write("plugins:\n  disabled: [mem0]\n")
+        assert memory.import_provider_module("mem0") is loaded
+        supports_disable = callable(getattr(memory, "memory_provider_turned_off", None))
+        client_keys.clear()
+        for profile in ("default", "other", "default"):
+            response = await get(f"/api/plugins/hermes-memory-ui/mem0?profile={profile}")
+            response.raise_for_status()
+            data = response.json()
+            disabled = supports_disable and profile == "default"
+            assert data["provider_configured"] is True
+            assert data["provider_disabled"] is disabled
+            if disabled:
+                assert not data.get("memories") and data["error"]
+            else:
+                assert data["memories"][0]["memory"] == ("profile-A-key" if profile == "default" else "profile-B-key")
+
+        assert client_keys == (["profile-B-key"] if supports_disable else sequential_keys)
 
         # _run_coro_blocking creates a worker thread. Replace only the provider
         # operation, then verify the real route carries both ContextVars into it.

@@ -1290,6 +1290,10 @@
     );
   }
 
+  function visibleProvider(data) {
+    return !!(data && data.provider_configured && data.provider_disabled !== true);
+  }
+
   function MemoryPage() {
     const [snapshot, setSnapshot] = useState(null);
     const [loading, setLoading] = useState(false);
@@ -1324,13 +1328,13 @@
     const hindsight = snapshot && snapshot.hindsight;
     const byterover = snapshot && snapshot.byterover;
     const graphiti = snapshot && snapshot.graphiti;
-    const showHolographic = !!(holographic && holographic.provider_configured);
-    const showMem0 = !!(mem0 && mem0.provider_configured);
-    const showHoncho = !!(honcho && honcho.provider_configured);
-    const showMnemosyne = !!(mnemosyne && mnemosyne.provider_configured);
-    const showHindsight = !!(hindsight && hindsight.provider_configured);
-    const showByteRover = !!(byterover && byterover.provider_configured);
-    const showGraphiti = !!(graphiti && graphiti.provider_configured);
+    const showHolographic = visibleProvider(holographic);
+    const showMem0 = visibleProvider(mem0);
+    const showHoncho = visibleProvider(honcho);
+    const showMnemosyne = visibleProvider(mnemosyne);
+    const showHindsight = visibleProvider(hindsight);
+    const showByteRover = visibleProvider(byterover);
+    const showGraphiti = visibleProvider(graphiti);
     const heroGridClass = showHolographic || showMem0 || showHoncho || showMnemosyne || showHindsight || showByteRover || showGraphiti ? "memory-ui-grid-4" : "memory-ui-grid-2";
 
     return e("div", { className: "memory-ui-page" },

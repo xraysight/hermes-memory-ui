@@ -857,6 +857,70 @@ def test_provider_alias_api_shows_wrapped_view_and_keeps_reported_name(monkeypat
             assert status[view]["provider_mapped_from"] is None
 
 
+@pytest.mark.parametrize("name", ["wrapped-hindsight", "hindsight"])
+def test_disabled_wrapper_or_target_blocks_hindsight(monkeypatch, tmp_path, name):
+    import asyncio
+
+    (tmp_path / "config.yaml").write_text(
+        "memory: {provider: wrapped-hindsight}\n"
+        "plugins:\n  hermes-memory-ui:\n    provider_aliases: {wrapped-hindsight: hindsight}\n",
+        encoding="utf-8",
+    )
+    module = load_plugin_api(monkeypatch, tmp_path)
+    calls = []
+    memory, _ = install_fake_hindsight_provider(monkeypatch, calls)
+    memory.memory_provider_turned_off = lambda provider: provider == name
+    monkeypatch.setattr(module, "_hindsight_client_call", lambda *_: calls.append("client"))
+    monkeypatch.setattr(module, "_ensure_hindsight_local_daemon", lambda *_: calls.append("daemon"))
+    status = asyncio.run(module.status())
+    snapshot = asyncio.run(module.snapshot(limit=5))
+    assert status["memory_provider"] == "wrapped-hindsight"
+    results = [
+        status["hindsight"], snapshot["hindsight"], module._hindsight_contents_payload(),
+        module._hindsight_document_payload("doc"), module._hindsight_payload(query="q", mode="recall"),
+        module._hindsight_payload(query="q", mode="reflect"),
+    ]
+    assert calls == []
+    for result in results:
+        assert result["provider_configured"] is True
+        assert result["provider_mapped_from"] == "wrapped-hindsight"
+        assert result["provider_disabled"] is True
+        assert "disabled" in result["error"]
+
+
+def test_disabled_providers_skip_all_adapters_including_unselected(monkeypatch, tmp_path):
+    import asyncio
+
+    import httpx
+    from fastapi import FastAPI
+
+    (tmp_path / "config.yaml").write_text("memory: {provider: graphiti-mcp-memory}\n", encoding="utf-8")
+    module = load_plugin_api(monkeypatch, tmp_path)
+    memory = types.ModuleType("plugins.memory")
+    disabled = (set(PROVIDER_VIEWS) - {"graphiti"}) | {"graphiti-mcp-memory"}
+    memory.memory_provider_turned_off = disabled.__contains__
+    monkeypatch.setitem(sys.modules, "plugins.memory", memory)
+    for loader in ("_resolve_holographic_db", "_load_mem0_config", "_honcho_config_payload",
+                   "_load_mnemosyne_config", "_load_hindsight_config", "_load_byterover_config", "_load_graphiti_config"):
+        monkeypatch.setattr(module, loader, lambda *_: pytest.fail("disabled adapter accessed"))
+
+    app = FastAPI()
+    app.include_router(module._routes)
+
+    async def check_routes():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for path in ("/status", "/snapshot"):
+                data = (await client.get(path)).json()
+                assert _configured_views(data) == ["graphiti"]
+                assert all(data[view]["provider_disabled"] for view in PROVIDER_VIEWS)
+            for route in module._routes.routes:
+                if route.path.split("/")[1] in PROVIDER_VIEWS:
+                    response = await client.get(route.path, params={"query": "q", "document_id": "doc"})
+                    assert response.json()["provider_disabled"] is True, route.path
+
+    asyncio.run(check_routes())
+
+
 def test_provider_alias_never_overrides_a_supported_provider_name(monkeypatch, tmp_path):
     (tmp_path / "config.yaml").write_text(
         "memory:\n"
