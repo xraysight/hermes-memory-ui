@@ -12,6 +12,7 @@ let queryHook = () => ({ data: null, isLoading: false, error: null, refetch: () 
 let stateHook = initial => [initial, () => {}]
 let mutationHook = () => ({ mutate: () => {}, isPending: false, error: null })
 let effectHook = () => {}
+let focusedOwner = null
 let activeConnection = 'gateway-a'
 let activeHostProfile = 'default'
 const sdkValues = {
@@ -38,6 +39,7 @@ const sdkValues = {
   fmtDateTime: value => String(value ?? ''),
   host: {
     state: {
+      focusedSessionOwner: { get: () => focusedOwner },
       connectionId: { get: () => activeConnection },
       profile: { get: () => activeHostProfile }
     },
@@ -64,7 +66,7 @@ const reactValues = {
 
 const runtimeValues = {
   Fragment: Symbol.for('react.fragment'),
-  jsx: (type, props) => ({ type, props: props ?? {} }),
+  jsx: (type, props, key) => ({ type, props: props ?? {}, key }),
   jsxs: (type, props) => ({ type, props: props ?? {} })
 }
 
@@ -404,7 +406,11 @@ const scopedRest = path => {
   scopedRestCalls++
   return new Promise(resolve => pendingReads.push({ path, resolve }))
 }
-sdkValues.host.profiles.list = () => scopedRest('/api/profiles')
+sdkValues.host.profiles.list = scope => {
+  assert.equal(scope.connectionId, focusedOwner?.connectionId || activeConnection)
+  assert.equal(scope.profile, activeHostProfile)
+  return scopedRest('/api/profiles')
+}
 const scopedApi = createMemoryApi({ rest: scopedRest })
 ctx.rest = scopedRest
 queryHook = options => {
@@ -420,6 +426,10 @@ const scopedSection = () => expand(BuiltinMemorySection({
   api: scopedApi, builtin: null, refreshSnapshot: () => {}, t: key => key
 }))
 const scopedPage = () => expand(route.render())
+const pageKey = () => {
+  const page = route.render()
+  return page.type(page.props).key
+}
 
 const disabled = { provider_configured: true, provider_disabled: true }
 scopeResults.set('snapshot', scoped({ builtin: { stores: [] }, holographic: disabled, hindsight: disabled }))
@@ -439,7 +449,8 @@ async function completeRead(kind, value) {
 }
 for (const changeRoute of [
   () => { activeConnection = 'gateway-b' },
-  () => { activeHostProfile = 'research' }
+  () => { activeHostProfile = 'research' },
+  () => { focusedOwner = { connectionId: 'gateway-b', profile: 'default' } }
 ]) {
   activeConnection = 'gateway-a'
   activeHostProfile = 'default'
@@ -456,11 +467,13 @@ for (const changeRoute of [
   assert.match(textContent(scopedPage()), /A-private-current/)
   selectedProfile = 'default'
   scopedSection()
+  const oldKey = pageKey()
   const oldQueries = new Map(scopeQueries)
   const lateReads = [...oldQueries].map(([kind, options]) => ({ kind, promise: options.queryFn() }))
   const lateResolvers = pendingReads
   pendingReads = []
   changeRoute()
+  assert.notEqual(pageKey(), oldKey, 'filters and session search must remount on route changes')
   // The same selected profile name must not accept data from the previous route.
   assert.doesNotMatch(textContent(scopedSection()), /A-private-selected|only-on-A/)
   selectedProfile = 'current'
@@ -492,6 +505,7 @@ for (const changeRoute of [
   assert.doesNotMatch(newPage, /A-private|A-late-private|only-on-A/)
 }
 
+focusedOwner = { connectionId: '', profile: 'default' }
 // A null host connection is unresolved, not a cache identity shared by every
 // unresolved remote. Neither cached payloads nor manually retried queries may
 // cross that window, even when both request and current scope carry null.
@@ -501,6 +515,7 @@ selectedProfile = 'default'
 scopeResults.clear()
 scopedSection()
 scopedPage()
+assert.ok(!find(scopedPage(), node => node.type === 'form'), 'session search needs a resolved route')
 const unresolvedQueries = new Map(scopeQueries)
 for (const query of unresolvedQueries.values()) {
   assert.equal(query.enabled, false)

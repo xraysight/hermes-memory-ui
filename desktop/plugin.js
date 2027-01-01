@@ -959,11 +959,13 @@ function StoreCard({ store, fallbackName, t }) {
   })
 }
 
+function memoryScope(owner, windowId, hostProfile) {
+  // Like ctx.rest, a draft without a machine uses the window connection.
+  return { connectionId: owner?.connectionId || windowId || null, hostProfile }
+}
+
 function useMemoryScope() {
-  return {
-    connectionId: useValue(host.state.connectionId),
-    hostProfile: useValue(host.state.profile)
-  }
+  return memoryScope(useValue(host.state.focusedSessionOwner), useValue(host.state.connectionId), useValue(host.state.profile))
 }
 
 function matchesMemoryScope(data, scope) {
@@ -972,7 +974,7 @@ function matchesMemoryScope(data, scope) {
 }
 
 async function readInMemoryScope(scope, read) {
-  const currentScope = () => ({ connectionId: host.state.connectionId.get(), hostProfile: host.state.profile.get() })
+  const currentScope = () => memoryScope(host.state.focusedSessionOwner.get(), host.state.connectionId.get(), host.state.profile.get())
   // ctx.rest follows the live host route. A retry from an old query must not
   // fetch the new gateway into the previous gateway's cache.
   if (!matchesMemoryScope(currentScope(), scope)) throw new Error('Memory connection or active profile changed')
@@ -2110,8 +2112,14 @@ function SessionSearch({ api, t }) {
 }
 
 function MemoryPage({ ctx }) {
-  const t = usePluginI18n(PLUGIN_ID)
   const scope = useMemoryScope()
+  // Filters and mutation results live outside the query cache.
+  const key = scope.connectionId == null ? '' : new URLSearchParams(scope).toString()
+  return jsx(ScopedMemoryPage, { ctx, scope }, key)
+}
+
+function ScopedMemoryPage({ ctx, scope }) {
+  const t = usePluginI18n(PLUGIN_ID)
   const api = useMemo(() => createMemoryApi(ctx), [ctx])
   const initialFilters = normalizeSnapshotFilters()
   const [filters, setFilters] = useState(initialFilters)
@@ -2194,7 +2202,7 @@ function MemoryPage({ ctx }) {
             ]
           }) : null,
           jsx(Separator, {}),
-          jsx(SessionSearch, { api, t })
+          scope.connectionId != null ? jsx(SessionSearch, { api, t }) : null
         ]
       })
     })
